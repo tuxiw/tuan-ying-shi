@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.tuanyingshi.download"
+    namespace = "com.tuanyingshi.download"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

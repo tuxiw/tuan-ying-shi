@@ -8,15 +8,15 @@ plugins {
 }
 
 android {
-    namespace = "com.example.tuanyingshi"
+    namespace = "com.tuanyingshi"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.tuanyingshi"
+        applicationId = "com.tuanyingshi"
         minSdk = 24
         targetSdk = 35
-        versionCode = 92
-        versionName = "0.9.2"
+        versionCode = 113
+        versionName = "1.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

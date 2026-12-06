@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.tuanyingshi.danmaku"
+    namespace = "com.tuanyingshi.danmaku"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

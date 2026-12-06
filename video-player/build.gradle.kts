@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.lanlinju.videoplayer"
+    namespace = "com.tuanyingshi.videoplayer"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
