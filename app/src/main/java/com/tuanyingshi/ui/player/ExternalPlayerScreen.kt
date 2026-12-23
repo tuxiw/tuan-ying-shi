@@ -91,12 +91,26 @@ fun ExternalPlayerScreen(
     navController: NavController,
     uri: String,
     title: String?,
+    returnRoute: String = "",
 ) {
     val context = LocalContext.current
     val parsedUri = runCatching { Uri.parse(uri) }.getOrNull()
 
+    /** 退出播放：网络存储场景回到进入播放时的远端文件夹，其余场景照常出栈。 */
+    fun exitPlayer() {
+        if (returnRoute.isNotBlank()) {
+            navController.navigate(returnRoute) {
+                // 替换掉可能已重建/丢掉目录状态的浏览页入栈项，避免回到连接根目录或重复压栈
+                popUpTo(Screen.NetworkBrowser.route) { inclusive = true }
+                launchSingleTop = true
+            }
+        } else {
+            navController.popBackStack()
+        }
+    }
+
     if (parsedUri == null) {
-        SimpleTopBar(title = title ?: "视频", onBack = { navController.popBackStack() })
+        SimpleTopBar(title = title ?: "视频", onBack = { exitPlayer() })
         CenteredMessage("无效的视频地址：\n$uri")
         return
     }
@@ -119,7 +133,7 @@ fun ExternalPlayerScreen(
     val storageRequester = rememberStorageAccessRequester { }
     if (needsStorageAccess && !storageRequester.granted) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            SimpleTopBar(title = title ?: "视频", onBack = { navController.popBackStack() })
+            SimpleTopBar(title = title ?: "视频", onBack = { exitPlayer() })
             Box(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
@@ -175,14 +189,14 @@ fun ExternalPlayerScreen(
     if (scheme == "content" && resolvedFile == null) {
         if (cacheError != null) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                SimpleTopBar(title = title ?: "视频", onBack = { navController.popBackStack() })
+                SimpleTopBar(title = title ?: "视频", onBack = { exitPlayer() })
                 CenteredMessage("无法播放该视频：\n$cacheError")
             }
             return
         }
         if (cacheFile == null) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                SimpleTopBar(title = title ?: "视频", onBack = { navController.popBackStack() })
+                SimpleTopBar(title = title ?: "视频", onBack = { exitPlayer() })
                 CenteredMessage("正在准备播放…")
             }
             return
@@ -196,7 +210,10 @@ fun ExternalPlayerScreen(
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val playerState = rememberVideoPlayerState(isAutoOrientation = false)
+    val playerState = rememberVideoPlayerState(
+        isAutoOrientation = false,
+        kernelFactory = { PlaybackPrefs.createKernel(it) },
+    )
     // player 生命周期由本屏幕掌管：跨全屏切换 / 旋屏重组时复用同一 player，
     // 不在 VideoPlayer 自身 dispose 时释放（releaseOnDispose = false），
     // 屏幕整体退出时在此统一释放，避免平板等因重挂/重建导致 player 被释放后复用已死 player
@@ -243,8 +260,8 @@ fun ExternalPlayerScreen(
     LaunchedEffect(resumeKey) {
         while (true) {
             delay(15_000)
-            val pos = playerState.player.currentPosition
-            val dur = playerState.player.duration
+            val pos = playerState.currentPosition
+            val dur = playerState.duration
             if (playerState.isPlaying.value && !playerState.isSeeking.value && pos > 0) {
                 localProgressVm.save(resumeKey, displayName, pos, dur)
             }
@@ -255,19 +272,16 @@ fun ExternalPlayerScreen(
             localProgressVm.save(
                 resumeKey,
                 displayName,
-                playerState.player.currentPosition,
-                playerState.player.duration,
+                playerState.currentPosition,
+                playerState.duration,
             )
         }
     }
 
     LaunchedEffect(Unit) { playerState.control.setFullscreen(isLandscape) }
 
-    // 画质增强：读取「视频增强」偏好，进入播放页即应用超分模式，并随设置页变更实时生效。
-    val enhancementMode by PlayerEnhancementPrefs.enhancementMode.collectAsStateWithLifecycle()
-    LaunchedEffect(enhancementMode) {
-        playerState.setEnhancementMode(enhancementMode)
-    }
+    // 详细超分设置 + 兼容设置页的「画质增强」偏好
+    com.tuanyingshi.ui.player.superresolution.SuperResolutionSync(playerState)
     // 画质增强自动降级：随设置页开关实时生效。
     val autoEnhancementOptimize by PlayerEnhancementPrefs.autoEnhancementOptimize.collectAsStateWithLifecycle()
     LaunchedEffect(autoEnhancementOptimize) {
@@ -282,6 +296,16 @@ fun ExternalPlayerScreen(
     val backgroundPlay by PlaybackPrefs.backgroundPlayEnabled.collectAsStateWithLifecycle()
     val hiddenMoreItems by PlayerMorePrefs.hiddenItems.collectAsStateWithLifecycle()
     var showEditPlayerDialog by remember { mutableStateOf(false) }
+    var showSubtitlePanel by remember { mutableStateOf(false) }
+    var showEqualizerPanel by remember { mutableStateOf(false) }
+    var showDecoderPanel by remember { mutableStateOf(false) }
+    var showDiagnosticsPanel by remember { mutableStateOf(false) }
+    var showSuperResolutionPanel by remember { mutableStateOf(false) }
+    val equalizerSettings by com.tuanyingshi.ui.player.equalizer.EqualizerPrefs.settings.collectAsStateWithLifecycle()
+    DisposableEffect(playerState) {
+        com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.attach(playerState.kernel.audioSessionId)
+        onDispose { com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.release() }
+    }
     LaunchedEffect(backgroundPlay) { playerState.backgroundAudioEnabled = backgroundPlay }
 
     // 「编辑播放器」：自定义「更多」面板显示哪些条目
@@ -292,10 +316,14 @@ fun ExternalPlayerScreen(
     ColorAssistSync(playerState)
     // 小窗播放：小窗里隐藏控制层，系统悬浮按钮接管播放/暂停
     val pip = rememberPlayerPipState(playerState)
-    // 投屏：仅 http(s) 直链可投（本地文件 / content:// 转出来的缓存文件电视拿不到）
+    // 投屏：仅 http(s) 直链可投（本地文件 / content:// 转出来的缓存文件电视拿不到）。
+    // 本机代理地址（127.0.0.1 / localhost）电视端无法访问，需排除，否则投屏必然失败。
     var showCastSheet by remember { mutableStateOf(false) }
     var castingDevice by remember { mutableStateOf<com.tuanyingshi.ui.player.cast.CastDevice?>(null) }
-    val castableUrl = (playUrl ?: uri).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    val rawCastUrl = (playUrl ?: uri).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    val castableUrl = rawCastUrl?.takeUnless {
+        it.contains("127.0.0.1") || it.contains("localhost") || it.contains("[::1]")
+    }
     val scope = rememberCoroutineScope()
     val screenshotEnabled by PlayerEnhancementPrefs.screenshotEnabled.collectAsStateWithLifecycle()
     val framePreviewEnabled by PlayerEnhancementPrefs.framePreviewEnabled.collectAsStateWithLifecycle()
@@ -312,7 +340,7 @@ fun ExternalPlayerScreen(
 
     fun handleBack() {
         if (isFullscreen) playerState.control.setFullscreen(false)
-        else navController.popBackStack()
+        else exitPlayer()
     }
 
     DisposableEffect(isFullscreen) {
@@ -360,6 +388,11 @@ fun ExternalPlayerScreen(
                     releaseOnDispose = false,
                     gestureEnabled = gestureEnabled,
                     onBackPress = { handleBack() },
+                    overlay = {
+                        if (!pip.inPip) {
+                            com.tuanyingshi.ui.player.subtitle.SubtitleOverlay(playerState = playerState)
+                        }
+                    },
                     controller = {
                         // 小窗里不渲染控制层
                         if (!pip.inPip) VideoPlayerControl(
@@ -369,6 +402,11 @@ fun ExternalPlayerScreen(
                             screenshotEnabled = screenshotEnabled,
                             framePreviewEnabled = framePreviewEnabled,
                             statsEnabled = statsEnabled,
+                            onSuperResolutionSettingsClick = { showSuperResolutionPanel = true },
+                            onSuperResolutionConfigChange = { config ->
+                                com.tuanyingshi.util.SuperResolutionPrefs.setMode(config.mode)
+                                com.tuanyingshi.util.SuperResolutionPrefs.setQuality(config.quality)
+                            },
                             // 「更多」面板：投屏仅 http(s) 直链可用（电视端自己拉流，拿不到本机文件）
                             moreConfig = PlayerMoreConfig(
                                 onPip = {
@@ -376,8 +414,8 @@ fun ExternalPlayerScreen(
                                     localProgressVm.save(
                                         resumeKey,
                                         displayName,
-                                        playerState.player.currentPosition,
-                                        playerState.player.duration,
+                                        playerState.currentPosition,
+                                        playerState.duration,
                                     )
                                     if (!pip.enter()) {
                                         Toast.makeText(context, "当前设备不支持小窗播放", Toast.LENGTH_SHORT).show()
@@ -398,6 +436,12 @@ fun ExternalPlayerScreen(
                                     playerState.hideMoreUi()
                                     showEditPlayerDialog = true
                                 },
+                                onSuperResolution = { showSuperResolutionPanel = true },
+                                onSubtitles = { showSubtitlePanel = true },
+                                onEqualizer = { showEqualizerPanel = true },
+                                equalizerEnabled = equalizerSettings.enabled,
+                                onDecoder = { showDecoderPanel = true },
+                                onDiagnostics = { showDiagnosticsPanel = true },
                                 hiddenItems = hiddenMoreItems,
                             ),
                             // 打开设置前先落库当前进度：设置里可改倍速 / 画质增强等影响播放的项，
@@ -406,8 +450,8 @@ fun ExternalPlayerScreen(
                                 localProgressVm.save(
                                     resumeKey,
                                     displayName,
-                                    playerState.player.currentPosition,
-                                    playerState.player.duration,
+                                    playerState.currentPosition,
+                                    playerState.duration,
                                 )
                                 // 当时正在播放 → 关掉设置回来后自动接着播（断点继播）
                                 if (playerState.isPlaying.value) playerState.resumeOnReturn = true
@@ -420,12 +464,12 @@ fun ExternalPlayerScreen(
                             },
                             // v1.0.2 刷新 / 重播：记住进度后重新 prepare 当前外链
                             onRefreshClick = {
-                                val pos = playerState.player.currentPosition
-                                localProgressVm.save(resumeKey, displayName, pos, playerState.player.duration)
+                                val pos = playerState.currentPosition
+                                localProgressVm.save(resumeKey, displayName, pos, playerState.duration)
                                 playerState.onMediaSourceSwitch()
-                                playerState.player.prepare()
-                                if (pos > 0) playerState.player.seekTo(pos)
-                                playerState.player.playWhenReady = true
+                                playerState.prepare()
+                                if (pos > 0) playerState.seekTo(pos)
+                                playerState.setPlayWhenReady(true)
                                 Toast.makeText(context, "已刷新，正在重新播放", Toast.LENGTH_SHORT).show()
                             },
                             onBackClick = { handleBack() },
@@ -444,7 +488,7 @@ fun ExternalPlayerScreen(
                     ResumePlaybackBanner(
                         positionMs = resumeBannerPosition,
                         onPlayFromStart = {
-                            playerState.player.seekTo(0)
+                            playerState.seekTo(0)
                             showResumeBanner = false
                         },
                         onDismiss = { showResumeBanner = false },
@@ -497,6 +541,31 @@ fun ExternalPlayerScreen(
         if (showPlayerSettingsPanel) {
             PlayerSettingsPanel(onDismiss = { showPlayerSettingsPanel = false })
         }
+        if (showSubtitlePanel) {
+            com.tuanyingshi.ui.player.subtitle.SubtitlePanel(onDismiss = { showSubtitlePanel = false })
+        }
+        if (showEqualizerPanel) {
+            com.tuanyingshi.ui.player.equalizer.EqualizerPanel(onDismiss = { showEqualizerPanel = false })
+        }
+        if (showDecoderPanel) {
+            com.tuanyingshi.ui.player.decoder.DecoderPanel(
+                playerState = playerState,
+                onDismiss = { showDecoderPanel = false },
+            )
+        }
+        if (showDiagnosticsPanel) {
+            com.tuanyingshi.ui.player.diagnostics.DiagnosticsPanel(
+                playerState = playerState,
+                onDismiss = { showDiagnosticsPanel = false },
+            )
+        }
+        if (showSuperResolutionPanel) {
+            com.tuanyingshi.ui.player.superresolution.SuperResolutionPanel(
+                onDismiss = { showSuperResolutionPanel = false },
+                resolutionText = playerState.kernel.getDiagnostics().videoResolution,
+                supported = playerState.capabilities.supportsVideoEffects,
+            )
+        }
     }
 
     // 投屏（DLNA）：仅 http(s) 直链可用；成功后暂停本机播放，避免双声道
@@ -523,7 +592,7 @@ fun ExternalPlayerScreen(
                 } else {
                     scope.launch {
                         // 续播：把本机当前进度一起推给电视（Play 后补一次 AVTransport Seek）
-                        val startAt = playerState.player.currentPosition
+                        val startAt = playerState.currentPosition
                         val err = com.tuanyingshi.ui.player.cast.DlnaCastManager.cast(
                             device = device,
                             videoUrl = url,
@@ -537,7 +606,7 @@ fun ExternalPlayerScreen(
                                 resumeKey,
                                 displayName,
                                 startAt,
-                                playerState.player.duration,
+                                playerState.duration,
                             )
                             Toast.makeText(context, "已投屏到「${device.name}」", Toast.LENGTH_SHORT).show()
                         } else {
@@ -558,12 +627,15 @@ private fun rememberContentInfo(
     fallbackTitle: String?,
 ): Pair<String, Long> {
     // 用 remember 缓存，避免每次重组重复查询
-    val cached = androidx.compose.runtime.remember(uri) {
+    val cached = androidx.compose.runtime.remember(uri, fallbackTitle) {
         if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
             queryContentInfo(context, uri) ?: (fallbackTitle ?: uri.lastPathSegment ?: "视频") to -1L
         } else {
-            val seg = uri.lastPathSegment ?: fallbackTitle ?: "视频"
-            seg.substringBeforeLast('.') to -1L
+            // 优先使用调用方传入的文件名：网络存储走本机代理 http://127.0.0.1/.../stream/<token>，
+            // lastPathSegment 只是哈希 token，直接取它当标题会显示一串乱码而不是文件名。
+            // 没有显式标题时（普通 http 链接等）才回退到 URL 末段并去掉扩展名。
+            val title = fallbackTitle ?: uri.lastPathSegment?.substringBeforeLast('.') ?: "视频"
+            title to -1L
         }
     }
     return cached

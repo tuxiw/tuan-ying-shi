@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
+import com.tuanyingshi.ui.components.LoadingAnimation
 import com.tuanyingshi.ui.components.adaptiveColumns
 import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.util.ThemePrefs
@@ -189,10 +190,10 @@ fun ThemeStoreScreen(navController: NavController) {
                 when {
                     loading -> item(span = { GridItemSpan(maxLineSpan) }) {
                         Box(
-                            Modifier.fillMaxWidth().padding(32.dp),
+                            Modifier.fillMaxWidth().padding(24.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LoadingAnimation("加载中…")
                         }
                     }
 

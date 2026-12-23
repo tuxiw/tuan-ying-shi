@@ -1,7 +1,11 @@
 package com.tuanyingshi.util
 
+import android.content.Context
 import com.tuanyingshi.TuanyingApp
 import com.tuanyingshi.videoplayer.LoopMode
+import com.tuanyingshi.videoplayer.kernel.PlayerKernel
+import com.tuanyingshi.videoplayer.kernel.applyDecoderConfig
+import com.tuanyingshi.videoplayer.kernel.createMedia3Kernel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,6 +108,11 @@ object PlaybackPrefs {
             .getOrDefault(LoopMode.NONE)
     )
     val loopMode: StateFlow<LoopMode> = _loopMode.asStateFlow()
+
+    /** 工厂入口：三个播放页共用，应用用户的解码器设置后创建 Media3 内核。 */
+    fun createKernel(context: Context): PlayerKernel = createMedia3Kernel(context) {
+        applyDecoderConfig(context, DecoderPrefs.mode.value, DecoderPrefs.preset.value)
+    }
 
     fun setLoopMode(mode: LoopMode) {
         prefs.edit().putString(KEY_LOOP_MODE, mode.name).apply()

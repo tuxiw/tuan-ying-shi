@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.tuanyingshi.data.remote.hanime1.Hanime1Filter
 import com.tuanyingshi.data.remote.hanime1.Hanime1SearchOptions
+import com.tuanyingshi.ui.components.CenteredLoading
 import com.tuanyingshi.ui.components.CenteredMessage
 import com.tuanyingshi.ui.components.NsfwBlockedHint
 import com.tuanyingshi.ui.components.SearchKeywordPanel
@@ -173,12 +174,7 @@ fun Hanime1SearchContent(
             when {
                 blocked -> NsfwBlockedHint(Modifier.fillMaxSize())
 
-                isLoading && results.isEmpty() -> Box(
-                    Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
+                isLoading && results.isEmpty() -> CenteredLoading("搜索中…")
 
                 error != null && results.isEmpty() -> CenteredMessage(error!!)
 

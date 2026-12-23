@@ -134,7 +134,7 @@ fun EditPlayerPanelDialog(onDismiss: () -> Unit) {
                     }
                 }
                 Text(
-                    text = "勾选「更多」面板中需要显示的条目。",
+                    text = "勾选「更多」面板中需要显示的条目，以及顶栏按钮的显隐。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.5f),
                 )
@@ -145,34 +145,30 @@ fun EditPlayerPanelDialog(onDismiss: () -> Unit) {
                         .heightIn(max = 380.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
+                    val screenshotButton by PlayerEnhancementPrefs.screenshotEnabled.collectAsStateWithLifecycle()
+                    Text(
+                        text = "顶栏按钮",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                    )
+                    EditSwitchRow(
+                        title = "截图按钮",
+                        checked = screenshotButton,
+                        onCheckedChange = { PlayerEnhancementPrefs.setScreenshotEnabled(it) },
+                    )
+                    Text(
+                        text = "「更多」面板条目",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                    )
                     MoreItemKey.entries.forEach { item ->
-                        val visible = item !in hidden
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = item.label,
-                                color = Color.White.copy(alpha = 0.95f),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = visible,
-                                onCheckedChange = { PlayerMorePrefs.toggle(item, !it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    checkedBorderColor = Color.Transparent,
-                                    uncheckedThumbColor = Color.White.copy(alpha = 0.9f),
-                                    uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
-                                    uncheckedBorderColor = Color.Transparent,
-                                ),
-                            )
-                        }
+                        EditSwitchRow(
+                            title = item.label,
+                            checked = item !in hidden,
+                            onCheckedChange = { PlayerMorePrefs.toggle(item, !it) },
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -183,6 +179,41 @@ fun EditPlayerPanelDialog(onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** 「编辑播放器」里的一行开关：名称 + Switch。 */
+@Composable
+private fun EditSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = Color.White.copy(alpha = 0.95f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 14.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.9f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
     }
 }
 

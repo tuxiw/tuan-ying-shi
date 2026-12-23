@@ -1,9 +1,12 @@
 package com.tuanyingshi.util
 
 import android.content.Context
+import android.os.Build
 import coil.Coil
 import coil.ImageLoader
 import coil.annotation.ExperimentalCoilApi
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.imageLoader
 import com.tuanyingshi.TuanyingApp
 import com.tuanyingshi.videoplayer.PlayerCacheConfig
@@ -130,6 +133,15 @@ object CachePrefs {
     fun buildAppImageLoader(context: Context): ImageLoader {
         val builder = ImageLoader.Builder(context)
             .okHttpClient { OkHttpClient.Builder().applyProxy().build() }
+            // 加载动画 GIF：API 28+ 用系统 ImageDecoder（解码更快且省内存），
+            // 低版本回退到 coil-gif 的 GifDecoder。两者都注册，Coil 按序自动选择可用者。
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
         if (!imageEnabled) {
             builder.memoryCache(null).diskCache(null)
         }

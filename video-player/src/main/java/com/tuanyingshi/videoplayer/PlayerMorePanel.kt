@@ -34,14 +34,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -121,7 +127,7 @@ internal fun PlayerMorePanel(
     var episodeExpanded by remember { mutableStateOf(state.moreFocus.value == MoreFocus.EPISODE) }
     // 倍速不从 state 读（ExoPlayer 的 playbackParameters 不是可观察状态），
     // 因此本地保存一份并在选择时更新 —— 面板内即时高亮，且面板重建时以实际值为准。
-    var currentSpeed by remember { mutableFloatStateOf(state.player.playbackParameters.speed) }
+    var currentSpeed by remember { mutableFloatStateOf(state.playbackSpeed) }
     // 画面尺寸读 state：宿主进页时会按偏好设一次，之后任何改动也都会写回 state。
     val currentResize by state.videoResizeMode
     val videoScale by state.videoScale
@@ -142,6 +148,7 @@ internal fun PlayerMorePanel(
     val colorMode by state.colorAssistMode
     val loopMode by state.loopMode
     val mirror by state.mirrorEnabled
+    val flipVertical by state.flipVerticalEnabled
     val hidden = config.hiddenItems
 
     // 朝向按播放器自身可用区域决定，而不是按屏幕方向：平板分栏时播放器只占左侧一块，
@@ -421,9 +428,15 @@ internal fun PlayerMorePanel(
             if (MoreItemKey.MIRROR !in hidden) {
                 SwitchRow(
                     icon = Icons.Rounded.Flip,
-                    title = "镜像翻转",
+                    title = "水平翻转（左右镜像）",
                     checked = mirror,
                     onCheckedChange = { state.setMirrorEnabled(it) },
+                )
+                SwitchRow(
+                    icon = Icons.Rounded.Flip,
+                    title = "垂直翻转（上下镜像）",
+                    checked = flipVertical,
+                    onCheckedChange = { state.setFlipVerticalEnabled(it) },
                 )
             }
 
@@ -436,7 +449,8 @@ internal fun PlayerMorePanel(
                 )
             }
 
-            if (MoreItemKey.COLOR_ASSIST !in hidden) {
+            // 色觉辅助同样依赖 Media3 Effect 管线；无能力内核直接隐藏整个分区。
+            if (state.capabilities.supportsVideoEffects && MoreItemKey.COLOR_ASSIST !in hidden) {
                 ExpandableRow(
                     icon = Icons.Rounded.Palette,
                     title = "色觉辅助",
@@ -469,6 +483,81 @@ internal fun PlayerMorePanel(
                         )
                     }
                 }
+            }
+
+            // ── 超分 / 字幕 / 弹幕源 / 解码 / 诊断 / 均衡器 ─────────────────
+            if (config.onSuperResolution != null || config.onSubtitles != null || config.onDanmakuSource != null ||
+                config.onDecoder != null || config.onDiagnostics != null || config.onEqualizer != null
+            ) {
+                SectionDivider()
+                SectionTitle(text = "播放工具")
+            }
+            if (config.onSuperResolution != null && MoreItemKey.SUPER_RESOLUTION !in hidden) {
+                val sr = state.superResolutionConfig.value
+                ValueRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "超分设置",
+                    value = if (sr.enabled) "${sr.mode.label} · ${sr.quality.label}" else "关闭",
+                    onClick = {
+                        onClose()
+                        config.onSuperResolution.invoke()
+                    },
+                )
+            }
+            if (config.onSubtitles != null && MoreItemKey.SUBTITLES !in hidden) {
+                ValueRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "字幕",
+                    value = "导入 / 调整",
+                    onClick = {
+                        onClose()
+                        config.onSubtitles.invoke()
+                    },
+                )
+            }
+            if (config.onDanmakuSource != null && MoreItemKey.DANMAKU_SOURCE !in hidden) {
+                ValueRow(
+                    icon = Icons.Rounded.Forum,
+                    title = "弹幕源",
+                    value = "本地 / 网络",
+                    onClick = {
+                        onClose()
+                        config.onDanmakuSource.invoke()
+                    },
+                )
+            }
+            if (config.onEqualizer != null && MoreItemKey.EQUALIZER !in hidden) {
+                ValueRow(
+                    icon = Icons.Rounded.Equalizer,
+                    title = "音频均衡器",
+                    value = if (config.equalizerEnabled) "已开启" else "",
+                    onClick = {
+                        onClose()
+                        config.onEqualizer.invoke()
+                    },
+                )
+            }
+            if (config.onDecoder != null && MoreItemKey.DECODER !in hidden) {
+                ValueRow(
+                    icon = Icons.Rounded.Memory,
+                    title = "解码器设置",
+                    value = "",
+                    onClick = {
+                        onClose()
+                        config.onDecoder.invoke()
+                    },
+                )
+            }
+            if (config.onDiagnostics != null && MoreItemKey.DIAGNOSTICS !in hidden) {
+                ValueRow(
+                    icon = Icons.Rounded.MonitorHeart,
+                    title = "播放诊断",
+                    value = "",
+                    onClick = {
+                        onClose()
+                        config.onDiagnostics.invoke()
+                    },
+                )
             }
 
             // ── 反馈 / 编辑播放器 ──────────────────────────────────

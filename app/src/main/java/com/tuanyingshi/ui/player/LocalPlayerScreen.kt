@@ -176,7 +176,10 @@ fun LocalPlayerScreen(
         return
     }
 
-    val playerState = rememberVideoPlayerState(isAutoOrientation = false)
+    val playerState = rememberVideoPlayerState(
+        isAutoOrientation = false,
+        kernelFactory = { PlaybackPrefs.createKernel(it) },
+    )
     // player 生命周期由本屏幕掌管：跨平板两栏/全屏分支切换时复用同一 player，
     // 不在 VideoPlayer 自身 dispose 时释放（releaseOnDispose = false），
     // 屏幕整体退出时在此统一释放，避免分支切换导致 player 被释放后新实例复用已死 player
@@ -225,8 +228,8 @@ fun LocalPlayerScreen(
     LaunchedEffect(playingPath) {
         while (true) {
             delay(15_000)
-            val pos = playerState.player.currentPosition
-            val dur = playerState.player.duration
+            val pos = playerState.currentPosition
+            val dur = playerState.duration
             if (playerState.isPlaying.value && !playerState.isSeeking.value && pos > 0) {
                 localProgressVm.save(playingPath, title, pos, dur)
             }
@@ -238,8 +241,8 @@ fun LocalPlayerScreen(
             localProgressVm.save(
                 playingPath,
                 title,
-                playerState.player.currentPosition,
-                playerState.player.duration,
+                playerState.currentPosition,
+                playerState.duration,
             )
         }
     }
@@ -260,15 +263,35 @@ fun LocalPlayerScreen(
             .onSuccess { danmakuItems = it.items }
     }
     val danmakuHostState = rememberDanmakuHostState(DanmakuConfig())
+
+    // 弹幕时间戳点击：通过播放器手势层的单击拦截钩子处理（不能在弹幕覆盖层自挂 pointerInput，
+    // 否则会抢走视频手势层的全部触摸事件）。
+    DisposableEffect(playerState, danmakuHostState) {
+        playerState.onTapInterceptor = { rootX, rootY ->
+            val targetMs = danmakuHostState.hitTestTimestampAtRoot(rootX, rootY)
+            if (targetMs != null) {
+                playerState.seekTo(targetMs)
+                Toast.makeText(
+                    context,
+                    "已跳转到 ${formatResumePlaybackTime(targetMs)}",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                true
+            } else false
+        }
+        onDispose { playerState.onTapInterceptor = null }
+    }
     var danmakuSession by remember { mutableStateOf<TimeBasedDanmakuSession?>(null) }
-    LaunchedEffect(danmakuOn, danmakuItems, playingPath) {
-        if (!danmakuOn || danmakuItems.isEmpty()) {
+    val customDanmakuItems by com.tuanyingshi.ui.player.danmaku.DanmakuSourceManager.activeItems.collectAsStateWithLifecycle()
+    LaunchedEffect(danmakuOn, danmakuItems, customDanmakuItems, playingPath) {
+        val items = com.tuanyingshi.ui.player.danmaku.DanmakuSourceManager.effectiveItems(danmakuItems)
+        if (!danmakuOn || items.isEmpty()) {
             danmakuHostState.clearPresentDanmaku()
             danmakuSession = null
             return@LaunchedEffect
         }
         val session = TimeBasedDanmakuSession.create(
-            danmakuItems.mapIndexed { i, it -> it.toDanmaku(i) }.asSequence(),
+            items.mapIndexed { i, it -> it.toDanmaku(i) }.asSequence(),
         )
         danmakuSession = session
         val isPlayingFlow = combine(
@@ -276,7 +299,7 @@ fun LocalPlayerScreen(
             snapshotFlow { !playerState.isSeeking.value },
         ) { playing, notSeeking -> playing && notSeeking }
         session.at(
-            curTimeMillis = { playerState.player.currentPosition.milliseconds },
+            curTimeMillis = { playerState.currentPosition.milliseconds },
             isPlayingFlow = isPlayingFlow,
         ).collect { event ->
             when (event) {
@@ -297,11 +320,8 @@ fun LocalPlayerScreen(
     val autoFullscreenOnEnter = if (isTabletDevice) PlaybackPrefs.isAutoFullscreenTablet() else PlaybackPrefs.isAutoFullscreen()
     LaunchedEffect(Unit) { playerState.control.setFullscreen(autoFullscreenOnEnter) }
 
-    // 画质增强：读取「视频增强」偏好，进入播放页即应用超分模式，并随设置页变更实时生效。
-    val enhancementMode by PlayerEnhancementPrefs.enhancementMode.collectAsStateWithLifecycle()
-    LaunchedEffect(enhancementMode) {
-        playerState.setEnhancementMode(enhancementMode)
-    }
+    // 详细超分设置 + 兼容设置页的「画质增强」偏好
+    com.tuanyingshi.ui.player.superresolution.SuperResolutionSync(playerState)
     // 画质增强自动降级：随设置页开关实时生效。
     val autoEnhancementOptimize by PlayerEnhancementPrefs.autoEnhancementOptimize.collectAsStateWithLifecycle()
     LaunchedEffect(autoEnhancementOptimize) {
@@ -316,7 +336,18 @@ fun LocalPlayerScreen(
     val backgroundPlay by PlaybackPrefs.backgroundPlayEnabled.collectAsStateWithLifecycle()
     val hiddenMoreItems by PlayerMorePrefs.hiddenItems.collectAsStateWithLifecycle()
     var showEditPlayerDialog by remember { mutableStateOf(false) }
+    var showSubtitlePanel by remember { mutableStateOf(false) }
+    var showDanmakuSourcePanel by remember { mutableStateOf(false) }
+    var showEqualizerPanel by remember { mutableStateOf(false) }
+    var showDecoderPanel by remember { mutableStateOf(false) }
+    var showDiagnosticsPanel by remember { mutableStateOf(false) }
+    var showSuperResolutionPanel by remember { mutableStateOf(false) }
+    val equalizerSettings by com.tuanyingshi.ui.player.equalizer.EqualizerPrefs.settings.collectAsStateWithLifecycle()
     LaunchedEffect(backgroundPlay) { playerState.backgroundAudioEnabled = backgroundPlay }
+    DisposableEffect(playerState) {
+        com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.attach(playerState.kernel.audioSessionId)
+        onDispose { com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.release() }
+    }
 
     // 「编辑播放器」：自定义「更多」面板显示哪些条目
     if (showEditPlayerDialog) {
@@ -399,20 +430,27 @@ fun LocalPlayerScreen(
                     onBackPress = { handleBack() },
                     // 弹幕层：与在线播放页相同，挂在画面之上、控制层之下。
                     overlay = {
-                        if (danmakuOn && !pip.inPip) {
+                        if (!pip.inPip) {
                             val vs = playerState.videoSize.value
                             val ar = if (vs.width > 0 && vs.height > 0) {
                                 (vs.width * vs.pixelWidthHeightRatio) / vs.height
                             } else 0f
-                            DanmakuHost(
-                                state = danmakuHostState,
+                            Box(
                                 modifier = Modifier
                                     .adaptiveLayout(
                                         aspectRatio = ar,
                                         resizeMode = playerState.videoResizeMode.value,
                                     )
                                     .fillMaxSize(),
-                            )
+                            ) {
+                                if (danmakuOn) {
+                                    DanmakuHost(
+                                        state = danmakuHostState,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                com.tuanyingshi.ui.player.subtitle.SubtitleOverlay(playerState = playerState)
+                            }
                         }
                     },
                     controller = {
@@ -425,6 +463,11 @@ fun LocalPlayerScreen(
                             screenshotEnabled = screenshotEnabled,
                             framePreviewEnabled = framePreviewEnabled,
                             statsEnabled = statsEnabled,
+                            onSuperResolutionSettingsClick = { showSuperResolutionPanel = true },
+                            onSuperResolutionConfigChange = { config ->
+                                com.tuanyingshi.util.SuperResolutionPrefs.setMode(config.mode)
+                                com.tuanyingshi.util.SuperResolutionPrefs.setQuality(config.quality)
+                            },
                             // 「更多」面板：本地文件不能投屏（电视拿不到本机文件），也不提供稍后再看
                             moreConfig = PlayerMoreConfig(
                                 onPip = {
@@ -432,8 +475,8 @@ fun LocalPlayerScreen(
                                     localProgressVm.save(
                                         playingPath,
                                         title,
-                                        playerState.player.currentPosition,
-                                        playerState.player.duration,
+                                        playerState.currentPosition,
+                                        playerState.duration,
                                     )
                                     if (!pip.enter()) {
                                         Toast.makeText(context, "当前设备不支持小窗播放", Toast.LENGTH_SHORT).show()
@@ -449,6 +492,13 @@ fun LocalPlayerScreen(
                                     playerState.hideMoreUi()
                                     showEditPlayerDialog = true
                                 },
+                                onSuperResolution = { showSuperResolutionPanel = true },
+                                onSubtitles = { showSubtitlePanel = true },
+                                onDanmakuSource = { showDanmakuSourcePanel = true },
+                                onEqualizer = { showEqualizerPanel = true },
+                                equalizerEnabled = equalizerSettings.enabled,
+                                onDecoder = { showDecoderPanel = true },
+                                onDiagnostics = { showDiagnosticsPanel = true },
                                 hiddenItems = hiddenMoreItems,
                             ),
                             // 打开设置前先落库当前进度：设置里可改倍速 / 画质增强等影响播放的项，
@@ -457,8 +507,8 @@ fun LocalPlayerScreen(
                                 localProgressVm.save(
                                     playingPath,
                                     title,
-                                    playerState.player.currentPosition,
-                                    playerState.player.duration,
+                                    playerState.currentPosition,
+                                    playerState.duration,
                                 )
                                 // 当时正在播放 → 关掉设置回来后自动接着播（断点继播）
                                 if (playerState.isPlaying.value) playerState.resumeOnReturn = true
@@ -471,12 +521,12 @@ fun LocalPlayerScreen(
                             },
                             // v1.0.2 刷新 / 重播：记住进度后重新 prepare 当前文件
                             onRefreshClick = {
-                                val pos = playerState.player.currentPosition
-                                localProgressVm.save(playingPath, title, pos, playerState.player.duration)
+                                val pos = playerState.currentPosition
+                                localProgressVm.save(playingPath, title, pos, playerState.duration)
                                 playerState.onMediaSourceSwitch()
-                                playerState.player.prepare()
-                                if (pos > 0) playerState.player.seekTo(pos)
-                                playerState.player.playWhenReady = true
+                                playerState.prepare()
+                                if (pos > 0) playerState.seekTo(pos)
+                                playerState.setPlayWhenReady(true)
                                 Toast.makeText(context, "已刷新，正在重新播放", Toast.LENGTH_SHORT).show()
                             },
                             onBackClick = { handleBack() },
@@ -495,7 +545,7 @@ fun LocalPlayerScreen(
                     ResumePlaybackBanner(
                         positionMs = resumeBannerPosition,
                         onPlayFromStart = {
-                            playerState.player.seekTo(0)
+                            playerState.seekTo(0)
                             showResumeBanner = false
                         },
                         onDismiss = { showResumeBanner = false },
@@ -558,6 +608,38 @@ fun LocalPlayerScreen(
     }
         if (showPlayerSettingsPanel) {
             PlayerSettingsPanel(onDismiss = { showPlayerSettingsPanel = false })
+        }
+        if (showSubtitlePanel) {
+            com.tuanyingshi.ui.player.subtitle.SubtitlePanel(onDismiss = { showSubtitlePanel = false })
+        }
+        if (showDanmakuSourcePanel) {
+            com.tuanyingshi.ui.player.danmaku.DanmakuSourcePanel(
+                danmakuOn = danmakuOn,
+                onDanmakuToggle = { danmakuOn = it },
+                onDismiss = { showDanmakuSourcePanel = false },
+            )
+        }
+        if (showEqualizerPanel) {
+            com.tuanyingshi.ui.player.equalizer.EqualizerPanel(onDismiss = { showEqualizerPanel = false })
+        }
+        if (showDecoderPanel) {
+            com.tuanyingshi.ui.player.decoder.DecoderPanel(
+                playerState = playerState,
+                onDismiss = { showDecoderPanel = false },
+            )
+        }
+        if (showDiagnosticsPanel) {
+            com.tuanyingshi.ui.player.diagnostics.DiagnosticsPanel(
+                playerState = playerState,
+                onDismiss = { showDiagnosticsPanel = false },
+            )
+        }
+        if (showSuperResolutionPanel) {
+            com.tuanyingshi.ui.player.superresolution.SuperResolutionPanel(
+                onDismiss = { showSuperResolutionPanel = false },
+                resolutionText = playerState.kernel.getDiagnostics().videoResolution,
+                supported = playerState.capabilities.supportsVideoEffects,
+            )
         }
     }
 }

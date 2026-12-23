@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.tuanyingshi.domain.model.Anime
 import com.tuanyingshi.ui.components.CenteredMessage
+import com.tuanyingshi.ui.components.CenteredLoading
 import com.tuanyingshi.ui.components.SearchKeywordPanel
 import com.tuanyingshi.ui.components.adaptiveMinCardWidth
 import com.tuanyingshi.ui.home.components.HotAnimeCard
@@ -167,14 +168,13 @@ fun SearchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        if (state.pending.isNotEmpty()) {
-                            Text(
-                                text = "正在搜索：${state.pending.joinToString("、")}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        CenteredMessage("搜索中…")
+                        CenteredLoading(
+                            text = if (state.pending.isNotEmpty()) {
+                                "正在搜索：${state.pending.joinToString("、")}"
+                            } else {
+                                "搜索中…"
+                            },
+                        )
                     }
                 state.results.isEmpty() -> {
                     CenteredMessage("没有找到相关番剧")

@@ -30,9 +30,11 @@ import com.tuanyingshi.R
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
@@ -168,6 +170,8 @@ fun MineScreen(
         buildList {
             add(FnItem(Icons.Filled.Edit, "帮助反馈") { navController.navigate(Screen.Feedback.route) })
             add(FnItem(Icons.Filled.Download, "我的下载") { navController.navigate(Screen.Downloads.route) })
+            add(FnItem(Icons.Filled.BarChart, "使用报告") { navController.navigate(Screen.UsageReport.route) })
+            add(FnItem(Icons.Filled.Cloud, "网络存储") { navController.navigate(Screen.NetworkStorage.route) })
             if (user != null) {
                 add(FnItem(Icons.Filled.QrCodeScanner, "扫一扫") { navController.navigate(Screen.QrScan.route) })
                 add(
@@ -183,6 +187,8 @@ fun MineScreen(
         listOf(
             FnItem(Icons.Filled.Edit, "帮助反馈") { navController.navigate(Screen.Feedback.route) },
             FnItem(Icons.Filled.Download, "我的下载") { navController.navigate(Screen.Downloads.route) },
+            FnItem(Icons.Filled.BarChart, "使用报告") { navController.navigate(Screen.UsageReport.route) },
+            FnItem(Icons.Filled.Cloud, "网络存储") { navController.navigate(Screen.NetworkStorage.route) },
         )
     }
 

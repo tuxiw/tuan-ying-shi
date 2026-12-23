@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -418,6 +419,57 @@ class DanmakuHostState(
 
     fun pause() {
         paused = true
+    }
+
+    /**
+     * 点击命中检测：坐标 [x]/[y] 为相对弹幕宿主左上角（px，与 Canvas 绘制坐标一致）。
+     * 遍历当前屏幕上的浮动 / 顶部 / 底部弹幕，把点击点换算成弹幕局部坐标后交给
+     * [StyledDanmaku.hitTestTimestamp]。命中可跳转时间戳时返回其毫秒值，否则 null。
+     *
+     * 倒序遍历：后绘制的弹幕在上层，优先命中视觉上最靠前的那条。
+     */
+    /**
+     * 弹幕 Canvas 左上角在窗口根坐标系中的位置（由 [DanmakuHost] 用 onGloballyPositioned 上报）。
+     * 播放器手势层只拿到根坐标，靠它换算成 [hitTestTimestampAt] 需要的 Canvas 局部坐标。
+     */
+    var canvasOriginInRoot: Offset = Offset.Zero
+
+    /**
+     * 供播放器手势层调用：用**窗口根坐标系**的点击位置做时间戳命中检测。
+     * 命中可跳转时间戳时返回其毫秒值；点在弹幕区域外或未命中返回 null。
+     *
+     * 注意：不要试图在弹幕覆盖层上自己挂 pointerInput —— 重叠兄弟节点会抢走视频手势层的
+     * 全部触摸事件（单击显隐 / 拖动快进音量亮度 / 双击 / 双指缩放全失效），
+     * 所以点击判定统一由播放器手势层通过 [onTapInterceptor] 转发过来。
+     */
+    fun hitTestTimestampAtRoot(rootX: Float, rootY: Float): Long? {
+        if (hostWidth <= 0 || hostHeight <= 0) return null
+        val localX = rootX - canvasOriginInRoot.x
+        val localY = rootY - canvasOriginInRoot.y
+        if (localX < 0f || localY < 0f || localX > hostWidth || localY > hostHeight) return null
+        return hitTestTimestampAt(localX, localY)
+    }
+
+    fun hitTestTimestampAt(x: Float, y: Float): Long? {
+        // 固定弹幕（顶部/底部）绘制在浮动弹幕之后，位于上层
+        for (i in presentFixedDanmaku.indices.reversed()) {
+            val fixed = presentFixedDanmaku[i]
+            val hit = fixed.danmaku.hitTestTimestamp(
+                localX = x - fixed.screenPosX,
+                localY = y - fixed.screenPosY,
+            )
+            if (hit != null) return hit
+        }
+        // 浮动弹幕
+        for (i in presentFloatingDanmaku.indices.reversed()) {
+            val floating = presentFloatingDanmaku[i]
+            val hit = floating.danmaku.hitTestTimestamp(
+                localX = x - floating.screenPosX,
+                localY = y - floating.screenPosY,
+            )
+            if (hit != null) return hit
+        }
+        return null
     }
 }
 

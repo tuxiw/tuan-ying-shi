@@ -15,8 +15,8 @@ android {
         applicationId = "com.tuanyingshi"
         minSdk = 24
         targetSdk = 35
-        versionCode = 113
-        versionName = "1.1.2"
+        versionCode = 116
+        versionName = "1.2.2-preview"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -97,6 +97,7 @@ dependencies {
 
     // image loading
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
 
     // network
     implementation(libs.okhttp)
@@ -136,6 +137,10 @@ dependencies {
 
     // 扫码登录：相机扫码端（zxing-android-embedded 含 zxing core + 扫码 Activity）
     implementation(libs.zxing.android.embedded)
+
+    // 网络存储：WebDAV(OkHttp) + SMB2/3(smbj) + FTP(commons-net)
+    implementation(libs.smbj)
+    implementation(libs.commons.net)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

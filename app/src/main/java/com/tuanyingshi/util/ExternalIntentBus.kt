@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.asSharedFlow
  *   [android.content.Intent.ACTION_VIEW] 且携带视频 uri 时，构造 [ExternalPlayRequest]
  *   并 [post] 到这里；
  * - [com.tuanyingshi.ui.navigation.AppNavigation] 用 `collect` 消费，
- *   导航到外部播放页（[com.tuanyingshi.ui.player.ExternalPlayerScreen]）。
+ *   导航到纯净播放器页（[com.tuanyingshi.ui.player.BarePlayerScreen]）。
  *
  * 为什么用 SharedFlow(replay = 1) 而非 Channel：
  * - 冷启动时 [MainActivity] 在 setContent 之前就 post 了意图，此时 Compose 里的收集器

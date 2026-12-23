@@ -13,6 +13,10 @@ interface RatingDao {
     @Query("SELECT * FROM rating_table ORDER BY updated_at DESC")
     fun observeAll(): Flow<List<RatingEntity>>
 
+    /** 全部评分（用于使用报告聚合统计）。 */
+    @Query("SELECT * FROM rating_table")
+    suspend fun getAll(): List<RatingEntity>
+
     @Query("SELECT * FROM rating_table WHERE detail_url = :detailUrl LIMIT 1")
     suspend fun get(detailUrl: String): RatingEntity?
 

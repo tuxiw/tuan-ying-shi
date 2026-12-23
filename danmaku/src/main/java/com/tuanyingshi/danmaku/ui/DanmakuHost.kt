@@ -34,7 +34,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.datasource.LoremIpsum
 import androidx.compose.ui.unit.dp
@@ -60,9 +62,20 @@ fun DanmakuHost(
     // 改由 onDraw 每帧用真实绘制尺寸驱动；尺寸稳定后不再触发重建，无抖动、无“弹幕缩在中间”。
     val sizeVersion = remember { mutableIntStateOf(0) }
 
+    // 注意：这里**绝不能**给弹幕覆盖层挂 pointerInput 做「点击时间戳跳转」。
+    // 弹幕层是视频手势层的上层兄弟节点，一旦带 pointerInput 就会独占命中测试，
+    // 把单击显隐控件 / 拖动快进·音量·亮度 / 双击播放暂停 / 双指缩放旋转 / 长按倍速全部抢走。
+    // 点击判定改由播放器手势层统一把 onTap 转发给 DanmakuHostState.hitTestTimestampAtRoot。
+
     Box(modifier) {
 
-        DanmakuCanvas(state = state) {
+        DanmakuCanvas(
+            state = state,
+            // 上报 Canvas 在窗口根坐标系中的位置：播放器手势层只给根坐标，靠它换算局部坐标。
+            modifier = Modifier.onGloballyPositioned { coords ->
+                state.canvasOriginInRoot = coords.positionInRoot()
+            },
+        ) {
             // 每帧用真实绘制尺寸纠正：尺寸变了才重建轨道（稳定后不抖）。
             val w = size.width.toInt()
             val h = size.height.toInt()

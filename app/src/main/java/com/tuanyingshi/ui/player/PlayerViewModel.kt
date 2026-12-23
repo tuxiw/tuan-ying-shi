@@ -3,7 +3,7 @@ package com.tuanyingshi.ui.player
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.media3.common.PlaybackException
+import com.tuanyingshi.videoplayer.kernel.PlaybackError
 import com.tuanyingshi.data.repository.ContentFilterRepository
 import com.tuanyingshi.data.repository.DownloadRepository
 import com.tuanyingshi.data.repository.FavoriteRepository
@@ -1037,7 +1037,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun onPlaybackError(
         positionMs: Long,
-        cause: PlaybackException? = null,
+        cause: PlaybackError? = null,
         /** 触发本次装载的 playbackKey；来自播放器装载 effect，用于丢弃切集期间旧片源迟到的错误。 */
         sourceKey: String? = null,
     ) {

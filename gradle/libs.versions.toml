@@ -37,6 +37,10 @@ workRuntimeKtx = "2.10.0"
 # 扫码登录：相机扫码端（zxing-android-embedded 自带 zxing core + 扫码 Activity）
 zxingAndroidEmbedded = "4.3.0"
 
+# 网络存储：SMB2/3（smbj）与 FTP（commons-net）。WebDAV 复用 OkHttp。
+smbj = "0.13.0"
+commonsNet = "3.11.1"
+
 # WebView 代理：androidx.webkit.ProxyController 是设置 WebView 代理的正式 API
 # （框架 android.webkit.ProxyController 为隐藏 API，反射在 MIUI 等 ROM 上被拦截）
 androidxWebkit = "1.12.1"
@@ -69,6 +73,8 @@ androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "a
 # 新增业务依赖
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+# GIF 解码：加载动画 GIF 在 API 28 以下需要 coil-gif 的 GifDecoder
+coil-gif = { group = "io.coil-kt", name = "coil-gif", version.ref = "coil" }
 retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
 retrofit-converter-gson = { group = "com.squareup.retrofit2", name = "converter-gson", version.ref = "retrofit" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
@@ -105,6 +111,10 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 
 # 扫码登录：相机扫码端
 zxing-android-embedded = { group = "com.journeyapps", name = "zxing-android-embedded", version.ref = "zxingAndroidEmbedded" }
+
+# 网络存储浏览/播放
+smbj = { group = "com.hierynomus", name = "smbj", version.ref = "smbj" }
+commons-net = { group = "commons-net", name = "commons-net", version.ref = "commonsNet" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

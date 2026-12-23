@@ -1,6 +1,7 @@
 package com.tuanyingshi.ui.navigation
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.LaunchedEffect
 import com.tuanyingshi.ui.player.ExternalPlayerScreen
+import com.tuanyingshi.ui.player.BarePlayerScreen
 import com.tuanyingshi.util.ExternalIntentBus
 import com.tuanyingshi.util.NavIntentBus
 import androidx.compose.animation.slideInHorizontally
@@ -63,6 +65,7 @@ import com.tuanyingshi.ui.settings.ProxySettingsScreen
 import com.tuanyingshi.ui.settings.CacheSettingsScreen
 import com.tuanyingshi.ui.settings.SoftwareUpdateScreen
 import com.tuanyingshi.ui.settings.BackupRestoreScreen
+import com.tuanyingshi.ui.settings.UsageReportScreen
 import com.tuanyingshi.ui.personalization.PersonalizationScreen
 import com.tuanyingshi.ui.personalization.SplashCoverSettingsScreen
 import com.tuanyingshi.ui.settings.DataSourceScreen
@@ -70,6 +73,7 @@ import com.tuanyingshi.ui.settings.DanmakuDataScreen
 import com.tuanyingshi.ui.settings.BackendSettingsScreen
 import com.tuanyingshi.ui.settings.AboutScreen
 import com.tuanyingshi.ui.settings.AppLogScreen
+import com.tuanyingshi.ui.settings.DeviceInfoScreen
 import com.tuanyingshi.ui.settings.source_editor.SourceEditorScreen
 import com.tuanyingshi.ui.settings.source_editor.SourceAnalysisScreen
 import com.tuanyingshi.ui.settings.ThemeSettingsScreen
@@ -79,6 +83,8 @@ import com.tuanyingshi.ui.settings.diagnostics.DiagnosticsScreen
 import com.tuanyingshi.ui.settings.debug.DebugScreen
 import com.tuanyingshi.ui.search.SearchScreen
 import com.tuanyingshi.ui.history.HistoryScreen
+import com.tuanyingshi.ui.netstorage.NetworkBrowserScreen
+import com.tuanyingshi.ui.netstorage.NetworkStorageScreen
 import com.tuanyingshi.ui.download.DownloadScreen
 import com.tuanyingshi.ui.download.DownloadGroupScreen
 import com.tuanyingshi.ui.account.LoginScreen
@@ -96,7 +102,11 @@ import com.tuanyingshi.ui.components.AnnouncementDialog
 import com.tuanyingshi.ui.components.BackendAnnouncementDialog
 import com.tuanyingshi.data.remote.backend.AnnouncementVO
 import com.tuanyingshi.data.remote.backend.BackendClient
-import com.tuanyingshi.ui.onboarding.OnboardingScreen
+import com.tuanyingshi.ui.onboarding.HighlightOnboardingController
+import com.tuanyingshi.ui.onboarding.HighlightOnboardingOverlay
+import com.tuanyingshi.ui.onboarding.HighlightTargets
+import com.tuanyingshi.ui.onboarding.TourAnchor
+import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.util.AnnouncePrefs
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.OnboardingPrefs
@@ -188,6 +198,13 @@ fun AppNavigation() {
     // 置位时弹出「权限说明」，介绍存储 / 通知权限用途并一次性申请；避免「用到才申请」导致
     // 下载 / 本地播放 / 下载通知异常。相机权限（扫码登录）保持按需申请，不在此处请求。
     val onboardingShown by OnboardingPrefs.shown.collectAsStateWithLifecycle()
+    // 首启拉起首页高亮蒙层引导；蒙层挂在最外层，与首页同时可见。
+    // 用户看完/跳过后 markShown 会更新 onboardingShown，进而触发下面的权限说明流程。
+    LaunchedEffect(Unit) {
+        if (!OnboardingPrefs.hasShown()) {
+            HighlightOnboardingController.start()
+        }
+    }
     LaunchedEffect(onboardingShown) {
         // 不与公告同时弹出：若公告正在展示，则等其关闭后再弹权限说明（关闭链见下方 onDismiss）
         if (onboardingShown && !PermissionPrefs.introShown() && !showAnnounce) {
@@ -220,7 +237,7 @@ fun AppNavigation() {
     // SharedFlow(replay = 1) 会把最近一次意图回放给后到的收集者，避免冷启动时丢失。
     LaunchedEffect(Unit) {
         ExternalIntentBus.flow.collect { req ->
-            navController.navigate(Screen.ExternalPlayer.create(req.uri.toString(), req.title ?: "")) {
+            navController.navigate(Screen.BarePlayer.create(req.uri.toString(), req.title ?: "")) {
                 launchSingleTop = true
             }
         }
@@ -248,6 +265,7 @@ fun AppNavigation() {
     // 关闭时置 false 保持「不抢滑动手势」（否则播放器的横滑手势会被抽屉吃掉）。
     val quickDrawerState = rememberDrawerState(DrawerValue.Closed)
     val appScope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
         drawerState = quickDrawerState,
         gesturesEnabled = quickDrawerState.isOpen,
@@ -260,11 +278,17 @@ fun AppNavigation() {
     ) {
     Row(Modifier.fillMaxSize()) {
         if (isRail) {
-            NavigationRailBar(navController, currentRoute)
+            Box(Modifier.highlightTarget(HighlightTargets.BOTTOM_NAV)) {
+                NavigationRailBar(navController, currentRoute)
+            }
         }
         Scaffold(
             bottomBar = {
-                if (!isRail && showBottomBar) BottomNavBar(navController, currentRoute)
+                if (!isRail && showBottomBar) {
+                    Box(Modifier.fillMaxWidth().highlightTarget(HighlightTargets.BOTTOM_NAV)) {
+                        BottomNavBar(navController, currentRoute)
+                    }
+                }
             }
         ) { innerPadding ->
         Column(Modifier.fillMaxSize()) {
@@ -302,8 +326,9 @@ fun AppNavigation() {
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            // 首次启动（未看过引导）时以引导页作为起始页；否则正常从首页进入。
-            val startDestination = if (OnboardingPrefs.hasShown()) Screen.Home.route else Screen.Onboarding.route
+            // 新手引导改为首页之上的高亮蒙层：无论是否看过引导，都从首页进入，
+            // 首启时在下面的 LaunchedEffect 里拉起蒙层（原独立引导页不再作为 startDestination）。
+            val startDestination = Screen.Home.route
             // 「我的」页顶头图 / 首页·排期表·排行榜的 head_bg 头图区都要 edge-to-edge
             // 铺满屏幕顶部（不给状态栏留空间），故这四个路由不吃状态栏 top padding，
             // 改由页面自身在内容上 statusBarsPadding 避让
@@ -344,29 +369,48 @@ fun AppNavigation() {
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
             ) { HomeScreen(navController, onAvatarClick = { appScope.launch { quickDrawerState.open() } }) }
-            composable(Screen.Onboarding.route) { OnboardingScreen(navController) }
             composable(
                 Screen.Schedule.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) { ScheduleScreen(navController) }
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    ScheduleScreen(navController)
+                    TourAnchor(HighlightTargets.SCHEDULE)
+                }
+            }
             composable(
                 Screen.Ranking.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) { RankingScreen(navController) }
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    RankingScreen(navController)
+                    TourAnchor(HighlightTargets.RANKING)
+                }
+            }
             composable(
                 Screen.Mine.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) { MineScreen(navController) }
-            composable(Screen.Settings.route) { SettingsScreen(navController) }
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    MineScreen(navController)
+                    TourAnchor(HighlightTargets.MINE)
+                }
+            }
+            composable(Screen.Settings.route) {
+                Box(Modifier.fillMaxSize()) {
+                    SettingsScreen(navController)
+                    TourAnchor(HighlightTargets.SETTINGS)
+                }
+            }
             composable(Screen.General.route) { GeneralSettingsScreen(navController) }
             composable(Screen.LayoutSettings.route) { LayoutSettingsScreen(navController) }
             composable(Screen.DownloadSettings.route) { DownloadSettingsScreen(navController) }
@@ -421,6 +465,8 @@ fun AppNavigation() {
             composable(Screen.Diagnostics.route) { DiagnosticsScreen(navController) }
             composable(Screen.Debug.route) { DebugScreen(navController) }
             composable(Screen.AppLog.route) { AppLogScreen(navController) }
+            composable(Screen.DeviceInfo.route) { DeviceInfoScreen(navController) }
+            composable(Screen.UsageReport.route) { UsageReportScreen(navController) }
             composable(Screen.About.route) { AboutScreen(navController) }
             composable(Screen.Search.route) { SearchScreen(navController) }
             // v1.0.2：从历史记录「资源不一致」引导过来时预填关键词并立即搜索
@@ -435,7 +481,29 @@ fun AppNavigation() {
                 )
                 SearchScreen(navController, initialKeyword = keyword)
             }
-            composable(Screen.History.route) { HistoryScreen(navController) }
+            composable(Screen.History.route) {
+                Box(Modifier.fillMaxSize()) {
+                    HistoryScreen(navController)
+                    TourAnchor(HighlightTargets.HISTORY)
+                }
+            }
+
+            composable(Screen.NetworkStorage.route) { NetworkStorageScreen(navController) }
+            composable(
+                route = Screen.NetworkBrowser.route,
+                arguments = listOf(
+                    navArgument("connId") { type = NavType.StringType },
+                    navArgument("path") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                        nullable = true
+                    },
+                ),
+            ) { backStack ->
+                val connId = backStack.arguments?.getString("connId").orEmpty()
+                val path = backStack.arguments?.getString("path").orEmpty()
+                NetworkBrowserScreen(navController, connId, path)
+            }
 
             composable(Screen.Login.route) { LoginScreen(navController) }
             composable(
@@ -472,7 +540,12 @@ fun AppNavigation() {
             composable(Screen.Feedback.route) { FeedbackScreen(navController) }
             composable(Screen.AccountManage.route) { AccountManageScreen(navController) }
 
-            composable(Screen.Downloads.route) { DownloadScreen(navController) }
+            composable(Screen.Downloads.route) {
+                Box(Modifier.fillMaxSize()) {
+                    DownloadScreen(navController)
+                    TourAnchor(HighlightTargets.DOWNLOADS)
+                }
+            }
 
             composable(
                 route = Screen.DownloadGroup.route,
@@ -540,18 +613,51 @@ fun AppNavigation() {
                         defaultValue = ""
                         nullable = true
                     },
+                    navArgument("returnRoute") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                        nullable = true
+                    },
                 ),
             ) { backStack ->
                 val uri = android.net.Uri.decode(backStack.arguments?.getString("uri").orEmpty())
                 val title = backStack.arguments?.getString("title").orEmpty().ifBlank { null }
+                val returnRoute = backStack.arguments?.getString("returnRoute").orEmpty()
                 com.tuanyingshi.ui.theme.PlayerTheme {
-                    ExternalPlayerScreen(navController, uri, title)
+                    ExternalPlayerScreen(navController, uri, title, returnRoute)
+                }
+            }
+
+            composable(
+                route = Screen.BarePlayer.route,
+                arguments = listOf(
+                    navArgument("uri") { type = NavType.StringType },
+                    navArgument("title") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                        nullable = true
+                    },
+                    navArgument("returnRoute") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                        nullable = true
+                    },
+                ),
+            ) { backStack ->
+                val uri = android.net.Uri.decode(backStack.arguments?.getString("uri").orEmpty())
+                val title = android.net.Uri.decode(backStack.arguments?.getString("title").orEmpty())
+                val returnRoute = backStack.arguments?.getString("returnRoute").orEmpty()
+                com.tuanyingshi.ui.theme.PlayerTheme {
+                    BarePlayerScreen(navController, uri, title, returnRoute)
                 }
             }
         }
         }
     }
     }
+    }
+    // 新手引导高亮蒙层：覆盖整页（含底部导航栏），目标由首页/底栏上报位置
+    HighlightOnboardingOverlay(navController)
     }
 
     if (showAnnounce) {

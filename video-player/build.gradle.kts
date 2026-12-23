@@ -54,4 +54,6 @@ dependencies {
     // 用 OkHttpDataSource 挂动态 ProxySelector，让视频直链遵循 App 内代理设置。
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.okhttp)
+
+    testImplementation(libs.junit)
 }

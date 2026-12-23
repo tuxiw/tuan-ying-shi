@@ -50,6 +50,7 @@ import coil.compose.AsyncImage
 import com.tuanyingshi.domain.model.Anime
 import com.tuanyingshi.domain.model.episodeBadge
 import com.tuanyingshi.ui.components.AbandonDialog
+import com.tuanyingshi.ui.components.CenteredLoading
 import com.tuanyingshi.ui.components.CenteredMessage
 import com.tuanyingshi.ui.components.LocalUserStatusRepository
 import com.tuanyingshi.ui.home.FilterViewModel
@@ -425,7 +426,7 @@ private fun CategoryBrowseRemote(
     }
 
     when {
-        uiState.isLoading -> CenteredMessage("加载中…")
+        uiState.isLoading -> CenteredLoading("加载中…")
         uiState.isError -> CenteredMessage("加载失败，请稍后重试")
         uiState.isEmpty -> CenteredMessage("暂无内容")
         else -> {

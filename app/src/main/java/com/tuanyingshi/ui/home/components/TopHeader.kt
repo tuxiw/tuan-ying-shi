@@ -57,6 +57,8 @@ fun TopHeader(
     onAvatarClick: () -> Unit = {},
     overImage: Boolean = false,
     modifier: Modifier = Modifier,
+    /** 搜索条单独的可选 modifier：新手引导用它上报高亮目标位置。 */
+    searchModifier: Modifier = Modifier,
 ) {
     // 头图铺到了状态栏之下（AppNavigation 对首页不再施加状态栏 top padding），
     // 故内容必须自己 statusBarsPadding 避让，否则头像/搜索框会被状态栏压住。
@@ -111,7 +113,8 @@ fun TopHeader(
                 shape = RoundedCornerShape(17.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp),
+                    .height(34.dp)
+                    .then(searchModifier),
             ) {
                 Row(
                     modifier = Modifier

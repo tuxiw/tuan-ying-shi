@@ -112,7 +112,7 @@ fun CaptchaDialog(
                         modifier = Modifier.height(80.dp),
                     )
                 } else {
-                    Text("正在加载验证码图片…")
+                    LoadingAnimation("正在加载验证码图片…", size = 40.dp)
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(

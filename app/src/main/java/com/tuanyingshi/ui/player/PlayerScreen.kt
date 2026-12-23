@@ -82,7 +82,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.tuanyingshi.domain.model.Anime
@@ -126,6 +125,8 @@ import com.tuanyingshi.util.log
 import com.tuanyingshi.videoplayer.VideoPlayer
 import com.tuanyingshi.videoplayer.VideoPlayerControl
 import com.tuanyingshi.videoplayer.adaptiveLayout
+import com.tuanyingshi.videoplayer.kernel.KernelDiscontinuityReason
+import com.tuanyingshi.videoplayer.kernel.KernelEventListener
 import com.tuanyingshi.videoplayer.rememberVideoPlayerState
 import android.widget.Toast
 import androidx.compose.runtime.snapshotFlow
@@ -154,7 +155,7 @@ private val DANMAKU_COLORS = listOf(
     "#4CAF50", "#00E5FF", "#2196F3", "#E040FB",
 )
 
-@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     navController: NavController,
@@ -215,6 +216,13 @@ fun PlayerScreen(
     var showPlayerSettingsPanel by remember { mutableStateOf(false) }
     // 下载：选集下载面板（播放器「更多」→ 下载）
     var showDownloadSheet by remember { mutableStateOf(false) }
+    // 播放器功能面板（「更多」→ 字幕 / 弹幕源 / 均衡器 / 解码器 / 诊断）
+    var showSubtitlePanel by remember { mutableStateOf(false) }
+    var showDanmakuSourcePanel by remember { mutableStateOf(false) }
+    var showEqualizerPanel by remember { mutableStateOf(false) }
+    var showDecoderPanel by remember { mutableStateOf(false) }
+    var showDiagnosticsPanel by remember { mutableStateOf(false) }
+    var showSuperResolutionPanel by remember { mutableStateOf(false) }
 
     var tab by remember { mutableStateOf(PlayerTab.INTRO) }
     var danmakuOn by remember { mutableStateOf(PlaybackPrefs.isDanmakuDefaultOn()) }
@@ -373,7 +381,10 @@ fun PlayerScreen(
     }
 
     // 使用 video-player 库管理播放器实例、控件与手势
-    val playerState = rememberVideoPlayerState(isAutoOrientation = false)
+    val playerState = rememberVideoPlayerState(
+        isAutoOrientation = false,
+        kernelFactory = { PlaybackPrefs.createKernel(it) },
+    )
 
     /**
      * 用户主动切集 / 换线路 / 刷新 / 切本地集时先收住旧片源：
@@ -386,8 +397,8 @@ fun PlayerScreen(
      */
     fun beginPlaybackSwitch(reason: String) {
         "SwitchTrace UI beginSwitch reason=$reason fromKey=${video?.playbackKey} " +
-            "fromEp=${video?.episodeName} pos=${playerState.player.currentPosition} " +
-            "state=${playerState.player.playbackState} playing=${playerState.player.isPlaying}"
+            "fromEp=${video?.episodeName} pos=${playerState.currentPosition} " +
+            "state=${playerState.playbackState.value} playing=${playerState.isPlayerPlaying}"
             .log("PlayerScreen")
         playerState.control.pause()
         playerState.setLoading(true)
@@ -424,11 +435,8 @@ fun PlayerScreen(
     val forceHlsAdFilter by PlaybackPrefs.forceHlsAdFilter.collectAsStateWithLifecycle()
     val autoResumeEnabled by PlaybackPrefs.autoResumeEnabled.collectAsStateWithLifecycle()
 
-    // 画质增强：读取「视频增强」偏好，进入播放页即应用超分模式，并随设置页变更实时生效。
-    val enhancementMode by PlayerEnhancementPrefs.enhancementMode.collectAsStateWithLifecycle()
-    LaunchedEffect(enhancementMode) {
-        playerState.setEnhancementMode(enhancementMode)
-    }
+    // 详细超分设置 + 兼容设置页的「画质增强」偏好
+    com.tuanyingshi.ui.player.superresolution.SuperResolutionSync(playerState)
     // 画质增强自动降级：随设置页开关实时生效。
     val autoEnhancementOptimize by PlayerEnhancementPrefs.autoEnhancementOptimize.collectAsStateWithLifecycle()
     LaunchedEffect(autoEnhancementOptimize) {
@@ -443,6 +451,12 @@ fun PlayerScreen(
     val screenshotEnabled by PlayerEnhancementPrefs.screenshotEnabled.collectAsStateWithLifecycle()
     val framePreviewEnabled by PlayerEnhancementPrefs.framePreviewEnabled.collectAsStateWithLifecycle()
     val statsEnabled by PlayerEnhancementPrefs.statsEnabled.collectAsStateWithLifecycle()
+    val equalizerSettings by com.tuanyingshi.ui.player.equalizer.EqualizerPrefs.settings.collectAsStateWithLifecycle()
+    // 音频均衡器绑定到当前 Media3 audioSessionId
+    DisposableEffect(playerState) {
+        com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.attach(playerState.kernel.audioSessionId)
+        onDispose { com.tuanyingshi.ui.player.equalizer.AudioEqualizerController.release() }
+    }
     // 截图落盘位置：保存到「用户选择的下载目录 /img」，并在此发状态栏通知。
     // 用 lambda 每次现取，用户在设置里改了下载位置后立刻生效。
     DisposableEffect(playerState) {
@@ -460,7 +474,7 @@ fun PlayerScreen(
         onDispose {
             // 退出播放页（含切后台被杀/直接关闭）：先把当前进度落库，再释放播放器。
             // viewModelScope 独立于组合生命周期，recordProgress 内的协程可正常执行。
-            viewModel.recordProgress(playerState.player.currentPosition)
+            viewModel.recordProgress(playerState.currentPosition)
             playerState.release()
         }
     }
@@ -533,7 +547,7 @@ fun PlayerScreen(
                 } else {
                     scope.launch {
                         // 续播：把本机当前进度一起推给电视（DLNA 无起始位置参数，靠 Play 后补 Seek）
-                        val startAt = playerState.player.currentPosition
+                        val startAt = playerState.currentPosition
                         val err = com.tuanyingshi.ui.player.cast.DlnaCastManager.cast(
                             device = device,
                             videoUrl = url,
@@ -610,38 +624,62 @@ fun PlayerScreen(
     )
     val danmakuHostState = rememberDanmakuHostState(danmakuConfig)
 
+    // 弹幕时间戳点击（如 2:09 跳到对应进度）：挂到播放器手势层的单击拦截钩子里。
+    // 不能在弹幕覆盖层自己挂 pointerInput —— 它是视频手势层的上层兄弟节点，会抢走全部触摸事件，
+    // 导致单击显隐 / 拖动快进·音量·亮度 / 双击 / 双指缩放 / 长按倍速全部失效。
+    DisposableEffect(playerState, danmakuHostState) {
+        playerState.onTapInterceptor = { rootX, rootY ->
+            val targetMs = danmakuHostState.hitTestTimestampAtRoot(rootX, rootY)
+            if (targetMs != null) {
+                playerState.seekTo(targetMs)
+                Toast.makeText(
+                    context,
+                    "已跳转到 ${formatResumePlaybackTime(targetMs)}",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                true
+            } else false
+        }
+        onDispose { playerState.onTapInterceptor = null }
+    }
+
     // 当前激活的弹幕会话（由下方 LaunchedEffect 在弹幕数据就绪时注入），
     // 供“跳转进度”监听器（onPositionDiscontinuity）在 seek 后通知引擎以新位置重排。
     // 用可变 State 持有，监听器回调与弹幕协程都能读到最新会话。
     var danmakuSession by remember { mutableStateOf<TimeBasedDanmakuSession?>(null) }
 
-    // 跟随视频倍速：监听 ExoPlayer.playbackParameters.speed，写回 danmakuHostState。
+    // 跟随视频倍速：通过内核无关监听器读取倍速，写回 danmakuHostState。
+    // 换内核后这里完全不需要改：KernelEventListener 由任意内核实现统一上报。
     DisposableEffect(Unit) {
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-                danmakuHostState.playbackSpeed = playbackParameters.speed
+        val listener = object : KernelEventListener {
+            override fun onPlaybackSpeedChanged(speed: Float) {
+                danmakuHostState.playbackSpeed = speed
             }
 
             // 跳转进度（拖动/点击进度条、快进快退按钮等任意 seekTo）后，通知弹幕引擎以新位置重排，
             // 修复「滑动进度条后弹幕叠加 / 缺失 / 陈旧」的问题（默认 3 秒启发式对小幅拖动无感知）。
-            override fun onPositionDiscontinuity(
-                oldPosition: androidx.media3.common.Player.PositionInfo,
-                newPosition: androidx.media3.common.Player.PositionInfo,
-                reason: Int,
-            ) {
-                if (reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK
-                    || reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            override fun onPositionDiscontinuity(reason: KernelDiscontinuityReason, positionMs: Long) {
+                if (reason == KernelDiscontinuityReason.SEEK ||
+                    reason == KernelDiscontinuityReason.SEEK_ADJUSTMENT
                 ) {
-                    danmakuSession?.reset(newPosition.positionMs)
+                    danmakuSession?.reset(positionMs)
                 }
             }
+
+            override fun onTextTracksChanged(labels: List<String>) {
+                com.tuanyingshi.ui.player.subtitle.SubtitleManager.setEmbeddedTracks(labels)
+            }
+
+            override fun onTextCuesChanged(cues: List<String>) {
+                com.tuanyingshi.ui.player.subtitle.SubtitleManager.setEmbeddedCues(cues)
+            }
         }
-        playerState.player.addListener(listener)
+        playerState.addEventListener(listener)
         // 初始同步一次（监听器只在变化时触发）
-        danmakuHostState.playbackSpeed = playerState.player.playbackParameters.speed
-        onDispose { playerState.player.removeListener(listener) }
+        danmakuHostState.playbackSpeed = playerState.playbackSpeed
+        onDispose { playerState.removeEventListener(listener) }
     }
-    // 视频画面宽高比：从 ExoPlayer 真实 videoSize 动态读取（不再写死 16:9），
+    // 视频画面宽高比：从内核真实 videoSize 动态读取（不再写死 16:9），
     // 片源是 4:3 / 21:9 等非 16:9 比例时，弹幕层也能精确约束到视频画面区，不悬中间。
     val isPlaying by playerState.isPlaying
     // 是否正在拖动进度条（scrubbing）：拖动时为 true，松手后为 false；
@@ -693,7 +731,7 @@ fun PlayerScreen(
             else -> null
         }
         if (next != null && next.url != video?.episodeUrl) {
-            viewModel.recordProgress(playerState.player.currentPosition)
+            viewModel.recordProgress(playerState.currentPosition)
             beginPlaybackSwitch("autoNext")
             viewModel.selectEpisode(next)
         }
@@ -705,7 +743,7 @@ fun PlayerScreen(
         while (true) {
             delay(15_000)
             if (playerState.isPlaying.value && !playerState.isSeeking.value) {
-                viewModel.recordProgress(playerState.player.currentPosition, syncToBackend = false)
+                viewModel.recordProgress(playerState.currentPosition, syncToBackend = false)
             }
         }
     }
@@ -742,13 +780,15 @@ fun PlayerScreen(
 
     // 把 ViewModel 加载到的弹幕数据喂给弹幕引擎，并按播放进度联动。
     // 仅当「弹幕开关」打开且视频已就绪时接入；切集/换源导致 danmakuItems / playUrl 变化时自动重建会话。
-    LaunchedEffect(danmakuOn, danmakuItems, playUrl) {
+    val customDanmakuItems by com.tuanyingshi.ui.player.danmaku.DanmakuSourceManager.activeItems.collectAsStateWithLifecycle()
+    LaunchedEffect(danmakuOn, danmakuItems, customDanmakuItems, playUrl) {
         if (!danmakuOn || playUrl == null) {
             danmakuHostState.clearPresentDanmaku()
             danmakuSession = null
             return@LaunchedEffect
         }
-        val items = danmakuItems
+        // 优先使用用户导入的本地 / 网络弹幕源，未选择自定义源时回退到自动匹配
+        val items = com.tuanyingshi.ui.player.danmaku.DanmakuSourceManager.effectiveItems(danmakuItems)
         if (items.isEmpty()) {
             danmakuSession = null
             return@LaunchedEffect
@@ -765,7 +805,7 @@ fun PlayerScreen(
             snapshotFlow { !playerState.isSeeking.value },
         ) { playing, notSeeking -> playing && notSeeking }
         session.at(
-            curTimeMillis = { (playerState.player.currentPosition).milliseconds },
+            curTimeMillis = { (playerState.currentPosition).milliseconds },
             isPlayingFlow = isPlayingFlow,
         ).collect { event ->
             when (event) {
@@ -797,7 +837,7 @@ fun PlayerScreen(
     }
 
     fun handleBack() {
-        viewModel.recordProgress(playerState.player.currentPosition)
+        viewModel.recordProgress(playerState.currentPosition)
         if (isFullscreen) playerState.control.setFullscreen(false)
         else navController.popBackStack()
     }
@@ -908,7 +948,7 @@ fun PlayerScreen(
                 // 播放失败：带上当前进度、异常原因与「本次装载 key」，
                 // ViewModel 会丢弃切集期间旧片源迟到的错误，避免重试回上一集。
                 onError = { e, sourceKey ->
-                    viewModel.onPlaybackError(playerState.player.currentPosition, e, sourceKey)
+                    viewModel.onPlaybackError(playerState.currentPosition, e, sourceKey)
                 },
                 // 播放器内部关键节点统一汇入 App 日志（tag 含 player → 播放器分类），
                 // 与 ViewModel 的 matchLog 落在同一时间线，便于按 key 串联。
@@ -919,25 +959,30 @@ fun PlayerScreen(
                 // 又不会盖住顶部 / 底部按钮与「更多」等覆盖面板 —— 因此面板打开时
                 // 不必再隐藏弹幕，弹幕照常按时间轴滚动，关掉面板也不会有跳帧。
                 overlay = {
-                    // 小窗里不挂弹幕：窗口只有两三百 dp，正常字号的弹幕会把整个画面糊满，
+                    // 小窗里不挂弹幕/字幕：窗口只有两三百 dp，正常字号会把整个画面糊满，
                     // 也会被缩得完全看不清（小窗只保留视频画面本身）。
-                    if (danmakuOn && error == null && !inPip) {
-                        // 与视频画面共用 adaptiveLayout 定尺居中：弹幕若自己另算 letterbox 内边距，
+                    if (error == null && !inPip) {
+                        // 与视频画面共用 adaptiveLayout 定尺居中：弹幕/字幕若自己另算 letterbox 内边距，
                         // 一旦片源比例或 ResizeMode 与假设不符就会错位（“悬在画面中间”）。
                         // videoSize 尚未就绪时传 0f：adaptiveLayout 内部与视频同样回退 16:9，保持同步。
                         val vs = playerState.videoSize.value
                         val ar = if (vs.width > 0 && vs.height > 0) {
                             (vs.width * vs.pixelWidthHeightRatio) / vs.height
                         } else 0f
-                        DanmakuHost(
-                            state = danmakuHostState,
+                        Box(
                             modifier = Modifier
                                 .adaptiveLayout(
                                     aspectRatio = ar,
                                     resizeMode = playerState.videoResizeMode.value,
                                 )
                                 .fillMaxSize(),
-                        )
+                        ) {
+                            if (danmakuOn) {
+                                DanmakuHost(state = danmakuHostState, modifier = Modifier.fillMaxSize())
+                            }
+                            // 外部字幕渲染层：独立于弹幕开关，与弹幕共用视频画面定尺，控制栏之下
+                            com.tuanyingshi.ui.player.subtitle.SubtitleOverlay(playerState = playerState)
+                        }
                     }
                 },
                 controller = {
@@ -948,18 +993,12 @@ fun PlayerScreen(
                         screenshotEnabled = screenshotEnabled,
                         framePreviewEnabled = framePreviewEnabled,
                         statsEnabled = statsEnabled,
-                        // 「跳过片头/片尾」：按播放设置里的「跳过时长」快进（设置项此前只存不用）。
-                        optionsContent = {
-                            IconButton(
-                                onClick = { playerState.control.skip(skipDurationSeconds * 1000L) },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Text(
-                                    "跳过",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
+                        // 「跳过片头/片尾」：改为图标按钮，按播放设置里的「跳过时长」快进。
+                        onSkipClick = { playerState.control.skip(skipDurationSeconds * 1000L) },
+                        onSuperResolutionSettingsClick = { showSuperResolutionPanel = true },
+                        onSuperResolutionConfigChange = { config ->
+                            com.tuanyingshi.util.SuperResolutionPrefs.setMode(config.mode)
+                            com.tuanyingshi.util.SuperResolutionPrefs.setQuality(config.quality)
                         },
                         // 「更多」面板：小窗 / 投屏 / 定时关闭 / 播放设置
                         moreConfig = PlayerMoreConfig(
@@ -971,7 +1010,7 @@ fun PlayerScreen(
                                 } else {
                                     playerState.hideMoreUi()
                                     // 先把进度落库：万一进小窗导致页面被重建，回来还能从此处续播
-                                    viewModel.recordProgress(playerState.player.currentPosition)
+                                    viewModel.recordProgress(playerState.currentPosition)
                                     // 先置位再进入：部分机型进入小窗时 Activity 会收到 ON_STOP，
                                     // 播放器默认在 ON_STOP 暂停 —— 小窗里画面仍可见，那样就成了「切小窗就停」。
                                     playerState.inPipMode = true
@@ -1005,6 +1044,13 @@ fun PlayerScreen(
                                 playerState.hideMoreUi()
                                 showEditPlayerDialog = true
                             },
+                            onSuperResolution = { showSuperResolutionPanel = true },
+                            onSubtitles = { showSubtitlePanel = true },
+                            onDanmakuSource = { showDanmakuSourcePanel = true },
+                            onEqualizer = { showEqualizerPanel = true },
+                            equalizerEnabled = equalizerSettings.enabled,
+                            onDecoder = { showDecoderPanel = true },
+                            onDiagnostics = { showDiagnosticsPanel = true },
                             // 选集：原先是播放器中间的选集面板，现在收进「更多」面板。
                             // 点选后自动关闭面板（onClose 由面板内部调用），立刻看到切集结果。
                             episodes = episodes.map { it.name },
@@ -1012,7 +1058,7 @@ fun PlayerScreen(
                             onEpisodeClick = { index ->
                                 val ep = episodes.getOrNull(index)
                                 if (ep != null) {
-                                    viewModel.recordProgress(playerState.player.currentPosition)
+                                    viewModel.recordProgress(playerState.currentPosition)
                                     beginPlaybackSwitch("moreEpisode")
                                     viewModel.selectEpisode(ep)
                                 }
@@ -1025,13 +1071,13 @@ fun PlayerScreen(
                         // 刷新 / 重播：只重新播放**当前已装载的视频地址**（重新 prepare + 从原进度续播），
                         // 不重新解析直链、不改 playbackKey，避免走装载 effect 时的 surface 阻塞 / 卡帧。
                         onRefreshClick = {
-                            val pos = playerState.player.currentPosition
+                            val pos = playerState.currentPosition
                             viewModel.recordProgress(pos)
                             playerState.control.replayCurrent(pos)
                             Toast.makeText(context, "已刷新，正在重新播放", Toast.LENGTH_SHORT).show()
                         },
                         onSettingsClick = {
-                            viewModel.recordProgress(playerState.player.currentPosition)
+                            viewModel.recordProgress(playerState.currentPosition)
                             // 当时正在播放 → 关掉设置回来后自动接着播（断点继播）；
                             // 本来就是暂停状态则保持暂停，不擅自替用户做决定。
                             if (playerState.isPlaying.value) playerState.resumeOnReturn = true
@@ -1052,7 +1098,7 @@ fun PlayerScreen(
                         onNextClick = {
                             val next = episodes.getOrNull((shownVideo?.currentEpisodeIndex ?: 0) + 1)
                             if (next != null) {
-                                viewModel.recordProgress(playerState.player.currentPosition)
+                                viewModel.recordProgress(playerState.currentPosition)
                                 beginPlaybackSwitch("nextButton")
                                 viewModel.selectEpisode(next)
                             }
@@ -1098,7 +1144,7 @@ fun PlayerScreen(
                 ResumePlaybackBanner(
                     positionMs = resumeBannerPosition,
                     onPlayFromStart = {
-                        playerState.player.seekTo(0)
+                        playerState.seekTo(0)
                         showResumeBanner = false
                     },
                     onDismiss = { showResumeBanner = false },
@@ -1143,7 +1189,7 @@ fun PlayerScreen(
                         danmakuSending = true
                         val err = viewModel.sendDanmaku(
                             text = content,
-                            positionMs = playerState.player.currentPosition,
+                            positionMs = playerState.currentPosition,
                             colorHex = color,
                         )
                         danmakuSending = false
@@ -1183,20 +1229,20 @@ fun PlayerScreen(
                     sourceName = currentSourceName,
                     sourceIconUrl = currentSourceIcon,
                     onChannelClick = { index ->
-                        viewModel.recordProgress(playerState.player.currentPosition)
+                        viewModel.recordProgress(playerState.currentPosition)
                         beginPlaybackSwitch("channelTab")
                         viewModel.selectChannel(index)
                     },
                     onEpisodeClick = { ep ->
                         // 切换集数前记录上一集播放进度
-                        viewModel.recordProgress(playerState.player.currentPosition)
+                        viewModel.recordProgress(playerState.currentPosition)
                         beginPlaybackSwitch("introEpisode")
                         viewModel.selectEpisode(ep)
                     },
                     // 已下载集在番剧播放页内就地播放，不跳到独立本地播放页
                     onDownloadedClick = { dl ->
                         // 切换前记录当前集播放进度
-                        viewModel.recordProgress(playerState.player.currentPosition)
+                        viewModel.recordProgress(playerState.currentPosition)
                         beginPlaybackSwitch("introDownloaded")
                         viewModel.playDownloadedEpisode(dl)
                     },
@@ -1288,6 +1334,41 @@ fun PlayerScreen(
         // v1.0.2：平板端「播放设置」半屏面板，覆盖在播放页之上、不触发导航
         if (showPlayerSettingsPanel) {
             PlayerSettingsPanel(onDismiss = { showPlayerSettingsPanel = false })
+        }
+        if (showSubtitlePanel) {
+            com.tuanyingshi.ui.player.subtitle.SubtitlePanel(onDismiss = { showSubtitlePanel = false })
+        }
+        if (showDanmakuSourcePanel) {
+            com.tuanyingshi.ui.player.danmaku.DanmakuSourcePanel(
+                viewModel = viewModel,
+                danmakuOn = danmakuOn,
+                onDanmakuToggle = { danmakuOn = it },
+                onDismiss = { showDanmakuSourcePanel = false },
+            )
+        }
+        if (showEqualizerPanel) {
+            com.tuanyingshi.ui.player.equalizer.EqualizerPanel(
+                onDismiss = { showEqualizerPanel = false },
+            )
+        }
+        if (showDecoderPanel) {
+            com.tuanyingshi.ui.player.decoder.DecoderPanel(
+                playerState = playerState,
+                onDismiss = { showDecoderPanel = false },
+            )
+        }
+        if (showDiagnosticsPanel) {
+            com.tuanyingshi.ui.player.diagnostics.DiagnosticsPanel(
+                playerState = playerState,
+                onDismiss = { showDiagnosticsPanel = false },
+            )
+        }
+        if (showSuperResolutionPanel) {
+            com.tuanyingshi.ui.player.superresolution.SuperResolutionPanel(
+                onDismiss = { showSuperResolutionPanel = false },
+                resolutionText = playerState.kernel.getDiagnostics().videoResolution,
+                supported = playerState.capabilities.supportsVideoEffects,
+            )
         }
     }
 }

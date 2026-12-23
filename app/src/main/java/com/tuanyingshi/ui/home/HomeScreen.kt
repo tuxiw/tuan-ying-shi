@@ -34,6 +34,7 @@ import androidx.navigation.NavController
 import com.tuanyingshi.data.remote.backend.BackendAccount
 import com.tuanyingshi.domain.model.Anime
 import com.tuanyingshi.domain.model.HomeBanner
+import com.tuanyingshi.ui.components.CenteredLoading
 import com.tuanyingshi.ui.components.CenteredMessage
 import com.tuanyingshi.ui.components.effectiveHomeColumns
 import com.tuanyingshi.ui.home.components.BannerCarousel
@@ -45,6 +46,8 @@ import com.tuanyingshi.ui.home.components.TopHeader
 import com.tuanyingshi.ui.home.hanime1.Hanime1HomeContent
 import com.tuanyingshi.ui.components.HeadBgSection
 import com.tuanyingshi.ui.navigation.Screen
+import com.tuanyingshi.ui.onboarding.HighlightTargets
+import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.ui.theme.LocalThemePackAssets
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.ContentPrefs
@@ -124,14 +127,17 @@ fun HomeScreen(
                         avatarUrl = avatarUrl,
                         onAvatarClick = onAvatarClick,
                         overImage = headBg != null,
+                        searchModifier = Modifier.highlightTarget(HighlightTargets.SEARCH),
                     )
                     if (!isHanime1) {
-                        CategoryTabs(
-                            categories = categories,
-                            selectedIndex = pagerState.currentPage,
-                            onSelect = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
-                            overImage = headBg != null,
-                        )
+                        Box(Modifier.highlightTarget(HighlightTargets.CATEGORIES)) {
+                            CategoryTabs(
+                                categories = categories,
+                                selectedIndex = pagerState.currentPage,
+                                onSelect = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+                                overImage = headBg != null,
+                            )
+                        }
                     }
                 }
             }
@@ -158,7 +164,7 @@ fun HomeScreen(
                 .pullRefresh(pullState),
         ) {
             when {
-                state.loading -> CenteredMessage("加载中…", Modifier.fillMaxSize())
+                state.loading -> CenteredLoading("加载中…", Modifier.fillMaxSize())
                 state.error != null -> CenteredMessage(state.error!!, Modifier.fillMaxSize())
                 else -> {
                     HorizontalPager(

@@ -65,6 +65,10 @@ interface HistoryDao {
     @Query("SELECT * FROM history_table")
     suspend fun getAll(): List<HistoryEntity>
 
+    /** 全部观看集记录（用于使用报告聚合统计，避免逐番 N+1 查询）。 */
+    @Query("SELECT * FROM episode_table")
+    suspend fun getAllEpisodes(): List<EpisodeEntity>
+
     @Query("SELECT * FROM episode_table WHERE history_id = :historyId")
     suspend fun getEpisodes(historyId: Long): List<EpisodeEntity>
 

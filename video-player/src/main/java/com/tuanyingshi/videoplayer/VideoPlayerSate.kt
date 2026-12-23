@@ -3,29 +3,24 @@ package com.tuanyingshi.videoplayer
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.view.OrientationEventListener
 import android.view.Window
-import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.common.util.UnstableApi
 import android.graphics.Bitmap
-import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.view.PixelCopy
-import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -34,29 +29,37 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.widget.Toast
-import androidx.media3.common.C
-import androidx.media3.common.Format
-import androidx.media3.common.Tracks
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.source.LoadEventInfo
-import androidx.media3.exoplayer.source.MediaLoadData
-import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import com.tuanyingshi.videoplayer.enhancement.ColorAssistMode
 import com.tuanyingshi.videoplayer.enhancement.VideoEnhancementController
+import com.tuanyingshi.videoplayer.enhancement.Anime4kMode
+import com.tuanyingshi.videoplayer.enhancement.Anime4kQuality
+import com.tuanyingshi.videoplayer.enhancement.SuperResolutionConfig
 import com.tuanyingshi.videoplayer.enhancement.VideoEnhancementMode
-import com.tuanyingshi.videoplayer.enhancement.createVideoEnhancementController
+import com.tuanyingshi.videoplayer.kernel.KernelCapabilities
+import com.tuanyingshi.videoplayer.kernel.KernelDiscontinuityReason
+import com.tuanyingshi.videoplayer.kernel.KernelEventListener
+import com.tuanyingshi.videoplayer.kernel.KernelPlaybackState
+import com.tuanyingshi.videoplayer.kernel.KernelRepeatMode
+import com.tuanyingshi.videoplayer.kernel.KernelTrackInfo
+import com.tuanyingshi.videoplayer.kernel.KernelVideoSize
+import com.tuanyingshi.videoplayer.kernel.KernelWakeMode
+import com.tuanyingshi.videoplayer.kernel.PlaybackError
+import com.tuanyingshi.videoplayer.kernel.PlayerKernel
+import com.tuanyingshi.videoplayer.kernel.createMedia3Kernel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-
-@OptIn(UnstableApi::class)
+/**
+ * 记住一个播放器状态。
+ *
+ * [kernelFactory] 是唯一与具体内核对接的注入点：默认创建 Media3 内核；
+ * 换内核时宿主可传入自己的工厂，状态层与 UI 层无需改动。
+ */
 @Composable
 fun rememberVideoPlayerState(
     hideControllerAfterMs: Long = 6000,
@@ -64,33 +67,22 @@ fun rememberVideoPlayerState(
     isAutoOrientation: Boolean = true,
     context: Context = LocalContext.current,
     coroutineScope: CoroutineScope = rememberCoroutineScope(),
-    config: ExoPlayer.Builder.() -> Unit = {
-        setLoadControl(loadControlCreator())
-        setSeekForwardIncrementMs(15 * 1000)
-        setSeekBackIncrementMs(15 * 1000)
-        // 少数场景（暂停态切全屏 / 进出小窗重组）仍需重绑 surface，Media3 替换 video output
-        // 时会同步阻塞主线程等待渲染线程确认，默认 2s 在慢设备上偶发不够。放宽到 3s 作为兜底：
-        // 不能再大——主线程阻塞超过约 5s 会被系统判为 ANR，且渲染线程繁忙时等再久也会超时。
-        // 换集 / 刷新已不再重绑 surface（见 onMediaSourceSwitch），不会走到这条阻塞路径。
-        setDetachSurfaceTimeoutMs(3_000)
-    }
+    kernelFactory: (Context) -> PlayerKernel = { createMedia3Kernel(it) },
 ): VideoPlayerState = remember {
     VideoPlayerStateImpl(
-        player = ExoPlayer.Builder(context).apply(config).build(),
+        kernel = kernelFactory(context),
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager,
         window = (context as Activity).window,
         context = context,
         coroutineScope = coroutineScope,
         isAutoOrientation = isAutoOrientation,
         hideControllerAfterMs = hideControllerAfterMs,
-        videoPositionPollInterval = videoPositionPollInterval
-    ).also {
-        it.player.addListener(it)
-    }
+        videoPositionPollInterval = videoPositionPollInterval,
+    )
 }
 
 class VideoPlayerStateImpl(
-    override val player: ExoPlayer,
+    override val kernel: PlayerKernel,
     override val audioManager: AudioManager,
     override val window: Window,
     private val context: Context,
@@ -98,8 +90,11 @@ class VideoPlayerStateImpl(
     private val isAutoOrientation: Boolean,
     override var hideControllerAfterMs: Long,
     private val videoPositionPollInterval: Long,
-) : VideoPlayerState, Player.Listener {
-    override val videoSize = mutableStateOf(player.videoSize)
+) : VideoPlayerState, KernelEventListener {
+    /** 内核能力由当前内核决定；UI 据此隐藏不支持的入口，状态层据此拒绝无效设置。 */
+    override val capabilities: KernelCapabilities get() = kernel.capabilities
+
+    override val videoSize = mutableStateOf(KernelVideoSize())
     override val videoResizeMode = mutableStateOf(ResizeMode.Fit)
     override val videoScale = mutableFloatStateOf(1f)
     override val videoRotation = mutableFloatStateOf(0f)
@@ -110,16 +105,16 @@ class VideoPlayerStateImpl(
     override val videoDurationMs = mutableStateOf(0L)
 
     override val isFullscreen = mutableStateOf(false)
-    override val isPlaying = mutableStateOf(player.isPlaying)
+    override val isPlaying = mutableStateOf(kernel.isPlaying)
     override val isLoading = mutableStateOf(true)
     /** 实时下载速率（字节/秒），由 [speedMeter] 基于媒体分片下载量滑动窗口估算；空闲时回落到 0。 */
     override val downloadSpeedBps = mutableStateOf(0L)
     override val isEnded = mutableStateOf(false)
     override val isError = mutableStateOf(false)
-    override val playbackState = mutableStateOf(player.playbackState)
+    override val playbackState = mutableStateOf(kernel.playbackState)
 
-    /** 播放错误回调（ExoPlayer onPlayerError 时触发），供宿主做自动切线路等处理。 */
-    override var onError: ((PlaybackException?) -> Unit)? = null
+    /** 播放错误回调（内核 onPlayerError 时触发），供宿主做自动切线路等处理。 */
+    override var onError: ((PlaybackError?) -> Unit)? = null
 
     /** 宿主注入的链路诊断日志出口；未注入时仍会写 logcat（tag=PlayerTrace）。 */
     override var onTrace: ((String) -> Unit)? = null
@@ -146,24 +141,34 @@ class VideoPlayerStateImpl(
 
     // ===== 视频画质增强 =====
     private val enhancementController: VideoEnhancementController =
-        createVideoEnhancementController(player, MutableStateFlow(true), coroutineScope.coroutineContext)
+        kernel.createEnhancementController(coroutineScope.coroutineContext)
     override val enhancementMode = mutableStateOf(VideoEnhancementMode.OFF)
+    override val superResolutionConfig = mutableStateOf(SuperResolutionConfig.DEFAULT)
     override val colorAssistMode = mutableStateOf(ColorAssistMode.OFF)
     override val loopMode = mutableStateOf(LoopMode.NONE)
     override val mirrorEnabled = mutableStateOf(false)
+    override val flipVerticalEnabled = mutableStateOf(false)
     override var backgroundAudioEnabled: Boolean = false
         set(value) {
             field = value
             // 熄屏后仍要出声就必须持有唤醒锁：否则 CPU 一睡，播放立刻停。
             // 网络流用 WAKE_MODE_NETWORK（同时保住 Wi-Fi），关闭时显式回到 NONE 释放。
             runCatching {
-                player.setWakeMode(if (value) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
+                kernel.setWakeMode(if (value) KernelWakeMode.NETWORK else KernelWakeMode.NONE)
             }
         }
     override var autoEnhancementOptimize: Boolean = true
     override var inPipMode: Boolean = false
     override var resumeOnReturn: Boolean = false
     override var pipToggleSize: (() -> Unit)? = null
+
+    /**
+     * 视频手势层单击拦截钩子（宿主注入，如点击弹幕时间戳跳转）。
+     * 入参为点击点相对播放器窗口的根坐标；返回 true 表示已消费，不再触发默认的显隐控制条。
+     */
+    override var onTapInterceptor: ((rootX: Float, rootY: Float) -> Boolean)? = null
+    /** 视频手势层左上角在窗口根坐标系中的位置，由手势层 onGloballyPositioned 上报。 */
+    override var gestureOriginInRoot: Offset = Offset.Zero
 
     /** 播放设置项：长按倍速（默认 2x）。宿主可在设置变更后实时同步。 */
     override var longPressSpeed: Float = 2f
@@ -186,6 +191,11 @@ class VideoPlayerStateImpl(
     override val scrubPreviewPositionMs = mutableStateOf<Long?>(null)
     /** 承载画面的 View（现在是 TextureView，保留 View 类型以便将来换回 SurfaceView）。 */
     private var videoViewRef: View? = null
+    /** 输出 Surface 是否已就绪；与增强控制器的同名门控保持同步，供错误自愈与 prepare 门控判定。 */
+    override val outputSurfaceReady = mutableStateOf(false)
+    private val surfaceReady get() = outputSurfaceReady.value
+    /** 同一装载周期内 Surface 时序错误的自愈次数，避免异常设备上无限重试。 */
+    private var surfaceRecoveryAttempts = 0
     /** 播放器容器（视口）尺寸，来自 onSizeChanged；用于收敛平移范围。 */
     private var viewportWidth = 0
     private var viewportHeight = 0
@@ -203,17 +213,15 @@ class VideoPlayerStateImpl(
         onTrace?.invoke(line)
     }
 
-    private fun playbackStateName(state: Int): String = when (state) {
-        Player.STATE_IDLE -> "IDLE"
-        Player.STATE_BUFFERING -> "BUFFERING"
-        Player.STATE_READY -> "READY"
-        Player.STATE_ENDED -> "ENDED"
-        else -> "UNKNOWN($state)"
-    }
+    private fun playbackStateName(state: KernelPlaybackState): String = KernelPlaybackState.shortName(state)
 
-    private fun PlaybackException.brief(): String =
-        "code=$errorCode type=${javaClass.simpleName} msg=${message?.take(200)} " +
-            "cause=${cause?.javaClass?.simpleName}:${cause?.message?.take(160)}"
+    /** 宿主追加的内核无关监听器（弹幕跟随倍速 / seek 重排等），与状态层一起接收内核事件。 */
+    private val externalListeners = mutableListOf<KernelEventListener>()
+
+    init {
+        // 状态层自身作为主监听者注册；此后所有内核事件都走 KernelEventListener 回调。
+        kernel.addListener(this)
+    }
 
     // 轨道上报的静态信息，由 onTracksChanged 填充；实测帧率 / 实测码率单独维护后合并进 playerStats
     private var trackResolution = "—"
@@ -221,213 +229,9 @@ class VideoPlayerStateImpl(
     private var trackBitrateKbps = 0
     private var trackFrameRate = 0f
     private var measuredFrameRate = 0f
-    /** 实测码率（kbps）：由 [bitrateMeter] 按「分片字节数 / 分片时长」滑动平均得到；0 表示尚未测到。 */
+    /** 实测码率（kbps）：由内核按「分片字节数 / 分片时长」滑动平均得到；0 表示尚未测到。 */
     private var measuredBitrateKbps = 0
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    /**
-     * 实测渲染帧率兜底：HLS / 部分封装不上报 [Format.frameRate]，此时用真实渲染帧间隔估算。
-     *
-     * 用环形缓冲统计最近 N 帧的跨度，并且**最多每秒刷新一次**——该回调跑在播放线程上，
-     * 高频改 Compose 状态会拖累渲染，所以只在主线程每秒合并进 [playerStats] 一次。
-     */
-    private val frameRateMeter = object : VideoFrameMetadataListener {
-        private val samples = LongArray(FRAME_RATE_SAMPLE_COUNT)
-        private var filled = 0
-        private var cursor = 0
-        private var lastPublishMs = 0L
-
-        override fun onVideoFrameAboutToBeRendered(
-            presentationTimeUs: Long,
-            releaseTimeNs: Long,
-            format: Format,
-            mediaFormat: MediaFormat?
-        ) {
-            samples[cursor] = presentationTimeUs
-            cursor = (cursor + 1) % FRAME_RATE_SAMPLE_COUNT
-            if (filled < FRAME_RATE_SAMPLE_COUNT) filled++
-            val nowMs = SystemClock.elapsedRealtime()
-            if (nowMs - lastPublishMs < FRAME_RATE_PUBLISH_INTERVAL_MS || filled < 2) return
-            lastPublishMs = nowMs
-            val newest = samples[(cursor - 1 + FRAME_RATE_SAMPLE_COUNT) % FRAME_RATE_SAMPLE_COUNT]
-            val oldest = samples[if (filled < FRAME_RATE_SAMPLE_COUNT) 0 else cursor]
-            val spanUs = newest - oldest
-            if (spanUs <= 0) return
-            val fps = (filled - 1).toFloat() * 1_000_000f / spanUs
-            if (fps < 1f || fps > 240f) return // 异常值（seek 等）直接丢弃
-            mainHandler.post {
-                measuredFrameRate = fps
-                refreshStats()
-                monitorFrameRate()
-            }
-        }
-
-        fun reset() {
-            filled = 0
-            cursor = 0
-            lastPublishMs = 0L
-        }
-    }
-
-    /**
-     * 实测码率兜底：HLS 与多数 mp4 **不会**在 [Format] 里给 averageBitrate / peakBitrate
-     * （信息层的「码率」因此长期显示「—」）。这里改为按
-     * 「分片下载字节数 / 该分片对应的媒体时长」滑动平均，估算真实码率。
-     *
-     * 单位推导：`bytes * 8 = bits`，`bits / ms = kbit/s`，故 `bytesLoaded * 8 / durMs` 直接是 kbps。
-     * 只统计媒体分片（排除清单 / 密钥 / DRM / 字幕 / 独立音轨），并丢弃明显异常的样本
-     * （首帧极小分片、seek 后的超大分片）。
-     *
-     * ⚠️ 必须声明在下面的 `init` 块**之前**：Kotlin 的属性初始化与 init 块按书写顺序执行，
-     * 写反了 init 里拿到的是 null，传给 `addAnalyticsListener` 会直接 NPE 崩溃。
-     */
-    @OptIn(UnstableApi::class)
-    private val bitrateMeter = object : AnalyticsListener {
-        private val samples = LongArray(BITRATE_SAMPLE_COUNT)
-        private var filled = 0
-        private var cursor = 0
-        // 兜底采样用（见下方 fallback）：上一次 load 完成时的播放位置
-        private var lastLoadPosMs = -1L
-
-        override fun onLoadCompleted(
-            eventTime: AnalyticsListener.EventTime,
-            loadEventInfo: LoadEventInfo,
-            mediaLoadData: MediaLoadData,
-        ) {
-            if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
-            // muxed 分片多报 DEFAULT/UNKNOWN，独立音轨报 AUDIO（要排除，否则把音频码率也算进去）
-            val type = mediaLoadData.trackType
-            if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_DEFAULT && type != C.TRACK_TYPE_UNKNOWN) return
-            val durMs = mediaLoadData.mediaEndTimeMs - mediaLoadData.mediaStartTimeMs
-            val kbps = if (durMs > 0) {
-                (loadEventInfo.bytesLoaded * 8L) / durMs
-            } else {
-                // fallback：progressive（mp4 直链 / 本地文件）不上报分片时间，
-                // 改用「两次 load 之间实际播过的时长」作分母估算。
-                val pos = player.currentPosition
-                val prev = lastLoadPosMs
-                lastLoadPosMs = pos
-                if (prev < 0 || !player.isPlaying) return
-                val played = pos - prev
-                if (played < BITRATE_MIN_WINDOW_MS || played > BITRATE_MAX_WINDOW_MS) return
-                (loadEventInfo.bytesLoaded * 8L) / played
-            }
-            if (kbps < BITRATE_MIN_KBPS || kbps > BITRATE_MAX_KBPS) return
-            samples[cursor] = kbps
-            cursor = (cursor + 1) % BITRATE_SAMPLE_COUNT
-            if (filled < BITRATE_SAMPLE_COUNT) filled++
-            var sum = 0L
-            for (i in 0 until filled) sum += samples[i]
-            val avg = (sum / filled).toInt()
-            // 分片加载频率不高（秒级），可以直接回主线程刷新
-            mainHandler.post {
-                measuredBitrateKbps = avg
-                refreshStats()
-            }
-        }
-
-        /** 换集 / 切轨时清空：旧片源的码率不能带进新片源。 */
-        fun reset() {
-            filled = 0
-            cursor = 0
-            lastLoadPosMs = -1L
-            measuredBitrateKbps = 0
-        }
-    }
-
-    /**
-     * 实时下载速率计量：在 [bitrateMeter] 估算「码率」之外，单独用「滑动时间窗内的媒体字节量」
-     * 推算下载速度（字节/秒）。
-     *
-     * 与 [bitrateMeter] 不同，这里要的是「此刻的网速」而非平均码率，因此用 2.5s 滑动窗，
-     * 窗口内不再有新下载时速率自然回落到 0（避免播到本地缓存 / 已缓冲完时还显示旧速度）。
-     * 所有对 [samples] 与 [downloadSpeedBps] 的写入都收敛到主线程（见 [onLoadCompleted] 内的 post），
-     * 避免与 ExoPlayer 回调所在线程竞争 —— 这条规则与上面的 [bitrateMeter] 保持一致。
-     */
-    @OptIn(UnstableApi::class)
-    private val speedMeter = object : AnalyticsListener {
-        // 最近 WINDOW_MS 内的媒体分片下载记录：(时间戳 ms, 该分片下载字节数)
-        private val samples = ArrayDeque<Pair<Long, Long>>()
-        private val WINDOW_MS = 2500L
-
-        override fun onLoadCompleted(
-            eventTime: AnalyticsListener.EventTime,
-            loadEventInfo: LoadEventInfo,
-            mediaLoadData: MediaLoadData,
-        ) {
-            if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
-            val bytes = loadEventInfo.bytesLoaded
-            if (bytes <= 0) return
-            val now = SystemClock.elapsedRealtime()
-            val stamp = now to bytes
-            // 收敛到主线程：samples 与 downloadSpeedBps 的写入必须都在主线程，避免跨线程竞争。
-            mainHandler.post { recordAndPublish(stamp) }
-        }
-
-        private val decayRunnable: Runnable = Runnable {
-            prune(SystemClock.elapsedRealtime())
-            publish()
-            // 窗口仍非空说明还在持续下载，继续安排衰减检查；空了就停，速率已回落到 0。
-            if (samples.isNotEmpty()) {
-                mainHandler.postDelayed(decayRunnable, WINDOW_MS)
-            }
-        }
-
-        private fun recordAndPublish(sample: Pair<Long, Long>) {
-            samples.addLast(sample)
-            prune(SystemClock.elapsedRealtime())
-            publish()
-            // 安排一次衰减检查：若窗口内不再有新的下载，速率自然回落到 0。
-            mainHandler.removeCallbacks(decayRunnable)
-            mainHandler.postDelayed(decayRunnable, WINDOW_MS)
-        }
-
-        private fun prune(now: Long) {
-            while (samples.isNotEmpty() && now - samples.first().first > WINDOW_MS) {
-                samples.removeFirst()
-            }
-        }
-
-        private fun publish() {
-            val now = SystemClock.elapsedRealtime()
-            prune(now)
-            if (samples.isEmpty()) {
-                downloadSpeedBps.value = 0L
-                return
-            }
-            val spanMs = (now - samples.first().first).coerceAtLeast(1)
-            val totalBytes = samples.sumOf { it.second }
-            // 字节 / 毫秒 * 1000 = 字节/秒
-            downloadSpeedBps.value = (totalBytes * 1000L) / spanMs
-        }
-
-        fun reset() {
-            mainHandler.removeCallbacks(decayRunnable)
-            samples.clear()
-            downloadSpeedBps.value = 0L
-        }
-    }
-
-    init {
-        attachFrameRateMeter()
-        attachBitrateMeter()
-        attachSpeedMeter()
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun attachSpeedMeter() {
-        player.addAnalyticsListener(speedMeter)
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun attachFrameRateMeter() {
-        player.setVideoFrameMetadataListener(frameRateMeter)
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun attachBitrateMeter() {
-        player.addAnalyticsListener(bitrateMeter)
-    }
 
     /**
      * 合并轨道静态信息与实测值：
@@ -454,6 +258,11 @@ class VideoPlayerStateImpl(
      * 这样既能在设备性能不足时主动改善卡顿，又不会反复抖动（每次降级后清空计时，也绝不自动升档）。
      */
     private fun monitorFrameRate() {
+        // 无特效能力的内核（系统 MediaPlayer 等）不会上报帧率，也不该触发增强降级。
+        if (!capabilities.supportsVideoEffects) {
+            lowFpsSinceMs = 0L
+            return
+        }
         if (!autoEnhancementOptimize) {
             lowFpsSinceMs = 0L
             return
@@ -544,7 +353,7 @@ class VideoPlayerStateImpl(
     override val onSeeked: () -> Unit
         get() = {
             isSeeking.value = false
-            player.seekTo((player.duration * videoProgress.value).toLong())
+            kernel.seekTo((kernel.durationMs * videoProgress.value).toLong())
         }
 
     /**
@@ -555,7 +364,7 @@ class VideoPlayerStateImpl(
             controlUiLastInteractionMs = 0
             isEnded.value = false
             this.videoProgress.value = progress
-            player.seekTo((player.duration * videoProgress.value).toLong())
+            kernel.seekTo((kernel.durationMs * videoProgress.value).toLong())
         }
 
     override fun onChangeVolume(value: Float) {
@@ -577,7 +386,7 @@ class VideoPlayerStateImpl(
         // 只在第一次按下时记录基准，避免手势重复触发导致倍速成倍叠加。
         if (isLongPress.value) return
         isLongPress.value = true
-        speedBeforeLongPress = player.playbackParameters.speed
+        speedBeforeLongPress = kernel.playbackSpeed
         control.setPlaybackSpeed(longPressSpeed)
     }
 
@@ -601,36 +410,36 @@ class VideoPlayerStateImpl(
     override val control = object : VideoPlayerControl {
         override fun play() {
             controlUiLastInteractionMs = 0
-            player.play()
+            kernel.play()
         }
 
         override fun pause() {
             controlUiLastInteractionMs = 0
-            player.pause()
+            kernel.pause()
         }
 
         override fun forward() {
             controlUiLastInteractionMs = 0
-            val target = player.currentPosition + seekIncrementMs
-            player.seekTo(if (player.duration > 0) target.coerceAtMost(player.duration) else target)
+            val target = kernel.currentPositionMs + seekIncrementMs
+            kernel.seekTo(if (kernel.durationMs > 0) target.coerceAtMost(kernel.durationMs) else target)
         }
 
         override fun rewind() {
             controlUiLastInteractionMs = 0
-            player.seekTo((player.currentPosition - seekIncrementMs).coerceAtLeast(0L))
+            kernel.seekTo((kernel.currentPositionMs - seekIncrementMs).coerceAtLeast(0L))
         }
 
         override fun skip(skipMs: Long) {
             controlUiLastInteractionMs = 0
             if (videoDurationMs.value == 0L) return
-            val positionMs = (player.currentPosition + skipMs).coerceIn(0, videoDurationMs.value)
-            player.seekTo(positionMs)
+            val positionMs = (kernel.currentPositionMs + skipMs).coerceIn(0, videoDurationMs.value)
+            kernel.seekTo(positionMs)
         }
 
         override fun retry() {
             isError.value = false
             isLoading.value = true
-            player.prepare()
+            kernel.prepare()
         }
 
         override fun replayCurrent(positionMs: Long) {
@@ -640,15 +449,40 @@ class VideoPlayerStateImpl(
             // 「刷新 / 重播」只重新播放**当前已装载的地址**：不重新解析直链、不改 playbackKey，
             // 因此装载 effect 不会重跑、surface 也不会被触碰（避免 seek/换源时的卡帧与 ANR）。
             // 顺序与装载 effect 一致：先 prepare 当前 MediaItem，再从指定进度续播。
-            player.prepare()
-            player.seekTo(positionMs.coerceAtLeast(0L))
-            player.playWhenReady = true
+            kernel.prepare()
+            kernel.seekTo(positionMs.coerceAtLeast(0L))
+            kernel.playWhenReady = true
             showControlUi()
         }
 
         override fun setFullscreen(value: Boolean) {
             controlUiLastInteractionMs = 0
             isFullscreen.value = value
+            // 三个播放页均关闭重力自动旋屏（isAutoOrientation=false），
+            // 因此全屏状态必须与 Activity 方向同步：只改 isFullscreen 会出现「图标变了但屏幕没转」。
+            (context as? Activity)?.let { activity ->
+                runCatching {
+                    activity.requestedOrientation = if (value) {
+                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                }
+            }
+        }
+
+        override fun toggleScreenOrientation() {
+            val activity = context as? Activity ?: return
+            controlUiLastInteractionMs = 0
+            val isLandscape =
+                activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val target = if (isLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            isFullscreen.value = !isLandscape
+            runCatching { activity.requestedOrientation = target }
         }
 
         override fun setVideoResize(mode: ResizeMode) {
@@ -660,7 +494,7 @@ class VideoPlayerStateImpl(
         }
 
         override fun setPlaybackSpeed(speed: Float) {
-            player.setPlaybackSpeed(speed)
+            kernel.setPlaybackSpeed(speed)
             // 同步倍速文字：底栏与「更多」面板都读它。长按倍速（onLongPress）也走这里，
             // 否则手势改了速度而界面上的文字还停在旧值。
             speedText.value = "${speed}x"
@@ -689,7 +523,7 @@ class VideoPlayerStateImpl(
             while (true) {
                 val dur = videoDurationMs.value
                 if (dur > 0) {
-                    val cur = player.currentPosition
+                    val cur = kernel.currentPositionMs
                     // 防止「播放进度超出视频总长度」（超分切换重建特效管线时，currentPosition 可能瞬间
                     // 读到大于时长的异常值）：展示用的进度与位置一律以真实时长为上界夹紧。
                     val pos = if (cur > dur) dur else cur
@@ -700,7 +534,7 @@ class VideoPlayerStateImpl(
                             (pos.toFloat() / dur).coerceIn(0f, 1f)
                         // 缓冲进度
                         videoBufferedProgress.value =
-                            (player.bufferedPosition / dur.toFloat()).coerceIn(0f, 1f)
+                            (kernel.bufferedPositionMs / dur.toFloat()).coerceIn(0f, 1f)
                     }
                 } else {
                     if (!isSeeking.value) {
@@ -788,27 +622,37 @@ class VideoPlayerStateImpl(
         moreFocus.value = MoreFocus.NONE
     }
 
-    override fun onIsPlayingChanged(isPlaying: Boolean) {
+    override fun onIsPlayingChanged(isPlaying: Boolean, positionMs: Long, state: KernelPlaybackState) {
         this.isPlaying.value = isPlaying
-        trace("isPlaying=$isPlaying position=${player.currentPosition} state=${playbackStateName(player.playbackState)}")
+        trace("isPlaying=$isPlaying position=$positionMs state=${playbackStateName(state)}")
+        notifyExternal { it.onIsPlayingChanged(isPlaying, positionMs, state) }
     }
 
-    override fun onPlaybackStateChanged(playbackState: Int) {
+    override fun onPlaybackStateChanged(state: KernelPlaybackState, durationMs: Long, positionMs: Long) {
         // 仅在时长有效（>0）时更新，避免超分切换重建管线期间读到 0 / TIME_UNSET 导致画面异常。
-        if (playbackState == Player.STATE_READY) {
-            val d = player.duration
-            if (d > 0) videoDurationMs.value = d
+        if (state == KernelPlaybackState.READY && durationMs > 0) {
+            videoDurationMs.value = durationMs
         }
-        this.playbackState.value = playbackState
+        this.playbackState.value = state
         trace(
-            "playbackState=${playbackStateName(playbackState)} duration=${player.duration} " +
-                "position=${player.currentPosition} loading=${isLoading.value}",
+            "playbackState=${playbackStateName(state)} duration=$durationMs " +
+                "position=$positionMs loading=${isLoading.value}",
         )
-        when (playbackState) {
-            Player.STATE_IDLE -> Unit
-            Player.STATE_BUFFERING -> isLoading.value = true
-            Player.STATE_READY -> isLoading.value = false
-            Player.STATE_ENDED -> isEnded.value = true
+        when (state) {
+            KernelPlaybackState.IDLE -> Unit
+            KernelPlaybackState.BUFFERING -> isLoading.value = true
+            KernelPlaybackState.READY -> isLoading.value = false
+            KernelPlaybackState.ENDED -> isEnded.value = true
+        }
+        notifyExternal { it.onPlaybackStateChanged(state, durationMs, positionMs) }
+    }
+
+    /** 把内核事件转发给宿主追加的监听者（弹幕等），单个监听者异常不影响状态层。 */
+    private fun notifyExternal(block: (KernelEventListener) -> Unit) {
+        synchronized(externalListeners) {
+            for (listener in externalListeners) {
+                runCatching { block(listener) }
+            }
         }
     }
 
@@ -835,14 +679,14 @@ class VideoPlayerStateImpl(
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                wasPlayingBeforeFocusLoss = player.isPlaying
+                wasPlayingBeforeFocusLoss = kernel.isPlaying
                 control.pause() // 暂时失去音频焦点，暂停播放
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 // 暂时失去音频焦点，但可继续播放，系统默认降低音量；
                 // 记下当前是否在播，便于焦点彻底恢复时（必要时）续播。
-                wasPlayingBeforeFocusLoss = player.isPlaying
+                wasPlayingBeforeFocusLoss = kernel.isPlaying
             }
         }
     }
@@ -890,22 +734,23 @@ class VideoPlayerStateImpl(
 
     }
 
-    override fun onVideoSizeChanged(videoSize: VideoSize) {
-        trace("videoSize callback ${videoSize.width}x${videoSize.height} ratio=${videoSize.pixelWidthHeightRatio}")
-        // 切集时 ExoPlayer 会先上报 VideoSize.UNKNOWN(0x0) 再解析出新尺寸：
+    override fun onVideoSizeChanged(size: KernelVideoSize) {
+        trace("videoSize callback ${size.width}x${size.height} ratio=${size.pixelWidthHeightRatio}")
+        // 切集时内核会先上报 0x0 再解析出新尺寸：
         // 保留上一次的已知尺寸，避免「换集瞬间画面按 0 比例兜底被放大裁切」的闪烁；
         // 只有从未拿到过尺寸（真·无视频轨）时才采纳 0x0。
-        if (videoSize.width == 0 || videoSize.height == 0) {
+        if (size.width == 0 || size.height == 0) {
             if (this.videoSize.value.width == 0 && this.videoSize.value.height == 0) {
-                this.videoSize.value = videoSize
+                this.videoSize.value = size
             }
             return
         }
-        this.videoSize.value = videoSize
+        this.videoSize.value = size
+        notifyExternal { it.onVideoSizeChanged(size) }
     }
 
-    override fun onPlayerError(error: PlaybackException) {
-        trace("onPlayerError ${error.brief()} position=${player.currentPosition} hasCallback=${onError != null}")
+    override fun onPlayerError(error: PlaybackError, positionMs: Long) {
+        trace("onPlayerError ${error.brief()} position=$positionMs hasCallback=${onError != null}")
         // 超分（视频增强）失败时优先自愈：自动降级/关闭并恢复播放，不让播放器卡在错误页。
         if (tryRecoverFromEnhancementFailure(error)) {
             trace("onPlayerError recovered by enhancement downgrade")
@@ -913,33 +758,60 @@ class VideoPlayerStateImpl(
         }
         isError.value = true
         onError?.invoke(error)
+        notifyExternal { it.onPlayerError(error, positionMs) }
     }
 
     /**
      * 超分（视频增强）导致播放失败时的自动降级/关闭并恢复播放。
      *
-     * Media3 的 setVideoEffects 是异步投递到渲染线程的，着色器在渲染线程才真正加载/编译，
-     * 一旦失败会包装成 VideoFrameProcessingException 并让整个播放被判定为失败。
-     * 这里识别这类失败，沿「质量 -> 性能 -> 关闭」降级链自动退让并重新 prepare 恢复播放。
+     * 特效管线失败时内核上报的错误 cause 链里带着特效异常；这里识别这类失败，
+     * 沿「质量 -> 性能 -> 关闭」降级链自动退让并重新 prepare 恢复播放。
      *
      * @return true 表示已自行处理（不再走普通错误流程，也就不会误触发宿主的自动切线路）
      */
-    private fun tryRecoverFromEnhancementFailure(error: PlaybackException): Boolean {
-        val current = enhancementMode.value
-        if (current == VideoEnhancementMode.OFF) return false
+    private fun tryRecoverFromEnhancementFailure(error: PlaybackError): Boolean {
+        if (!capabilities.supportsVideoEffects) return false
         if (!isVideoEffectFailure(error)) return false
+        // 详细超分配置 / 色彩辅助与旧四档画质增强共用同一条 GL 管线，
+        // 任一开启都必须纳入自愈判定，否则会在出错时直接把播放错误抛给宿主。
+        val anyEffectOn = enhancementMode.value != VideoEnhancementMode.OFF ||
+            superResolutionConfig.value.enabled ||
+            colorAssistMode.value != ColorAssistMode.OFF
+        if (!anyEffectOn) return false
 
+        val positionMs = kernel.currentPositionMs
+
+        // A. Surface 时序类失败（典型：外部 intent 冷启动时窗口/SurfaceTexture 尚未就绪）：
+        //    不是着色器不可用，不应关闭或降级用户的超分设置。清空 GL 管线、必要时重绑
+        //    Surface 后裸流重新起播，首帧与 Surface 均就绪时再挂回原档位。
+        if (isSurfaceNotReadyFailure(error) && surfaceRecoveryAttempts < 1) {
+            surfaceRecoveryAttempts++
+            trace("enhancement recovery surface-not-ready, retry without downgrade position=$positionMs")
+            enhancementController.setPlaybackStarted(false)
+            if (surfaceReady) rebindVideoSurface()
+            isError.value = false
+            isLoading.value = true
+            kernel.prepare()
+            if (positionMs > 0) kernel.seekTo(positionMs)
+            kernel.playWhenReady = true
+            return true
+        }
+
+        // B. 真正的特效 / 着色器失败：沿「质量 -> 性能 -> 关闭」降级并重新 prepare 恢复播放。
+        //    先移除出问题的 effect graph（先裸流起播、首帧后再挂增强），并把详细超分与
+        //    色彩辅助一并关掉，否则控制器会按期望档位反复重挂、反复报错。
+        val current = enhancementMode.value
         val fallback =
             if (current == VideoEnhancementMode.QUALITY) VideoEnhancementMode.PERFORMANCE
             else VideoEnhancementMode.OFF
 
-        // 先移除出问题的 effect graph，再重新 prepare 恢复播放（尽量保留原进度）。
-        // 同样遵循「先裸流起播、首帧后再挂增强」：先把门控关掉清空管线，
-        // fallback 档位先记为期望值，prepare 后的首帧回调再真正挂载。
-        val positionMs = player.currentPosition
         trace("enhancement recovery fallback=$fallback position=$positionMs")
         enhancementController.setPlaybackStarted(false)
         setEnhancementMode(fallback)
+        if (fallback == VideoEnhancementMode.OFF) {
+            setSuperResolutionConfig(SuperResolutionConfig.DEFAULT)
+            setColorAssistMode(ColorAssistMode.OFF)
+        }
 
         Toast.makeText(
             context,
@@ -953,55 +825,127 @@ class VideoPlayerStateImpl(
 
         isError.value = false
         isLoading.value = true
-        player.prepare()
-        if (positionMs > 0) player.seekTo(positionMs)
-        player.playWhenReady = true
+        kernel.prepare()
+        if (positionMs > 0) kernel.seekTo(positionMs)
+        kernel.playWhenReady = true
         return true
     }
 
-    /**
-     * 判断播放错误是否由视频特效（超分）管线引起：沿 cause 链查找特效相关异常。
-     * 用类名匹配而非类型判断，避免依赖可能变化的内部类（如 VideoSink.VideoSinkException）。
-     */
-    private fun isVideoEffectFailure(error: Throwable): Boolean {
-        var cause: Throwable? = error
-        var depth = 0
-        while (cause != null && depth < 16) {
-            val name = cause.javaClass.name
-            if (name.contains("VideoFrameProcessingException") || name.contains("VideoSinkException")) {
-                return true
+    /** 判断错误是否来自特效管线：内核无关的错误模型已封装 cause 链识别，这里再补 errorCodeName 匹配。 */
+    private fun isVideoEffectFailure(error: PlaybackError): Boolean =
+        error.isVideoEffectFailure ||
+            error.errorCodeName.contains("VideoFrame", ignoreCase = true) ||
+            error.errorCodeName.contains("VideoSink", ignoreCase = true)
+
+    /** 区分「输出 Surface 尚未就绪」导致的 EGL 失败与真正的着色器/性能不兼容。 */
+    private fun isSurfaceNotReadyFailure(error: PlaybackError): Boolean {
+        val message = buildString {
+            append(error.errorMessage.orEmpty())
+            var cause = error.errorCause
+            var depth = 0
+            while (cause != null && depth < 16) {
+                append(' ').append(cause.message.orEmpty())
+                cause = cause.cause
+                depth++
             }
-            cause = cause.cause
-            depth++
         }
-        return false
+        return message.contains("valid Surface", ignoreCase = true) ||
+            message.contains("eglCreateWindowSurface", ignoreCase = true) ||
+            message.contains("createEglSurface", ignoreCase = true)
     }
 
-    override fun onRenderedFirstFrame() {
-        trace("onRenderedFirstFrame position=${player.currentPosition} state=${playbackStateName(player.playbackState)}")
+    override fun onRenderedFirstFrame(positionMs: Long, state: KernelPlaybackState) {
+        trace("onRenderedFirstFrame position=$positionMs state=${playbackStateName(state)}")
+        surfaceRecoveryAttempts = 0
         isError.value = false
         isEnded.value = false
         // 首帧已真正上屏 → 此刻才允许挂画质增强 / 色彩辅助特效管线。
         // 这是「先播放、再增强」的核心：着色器编译不再阻塞 prepare / 首帧，
         // 从根本上避免切集转圈后报播放错误、首次进入黑屏。
         enhancementController.setPlaybackStarted(true)
+        notifyExternal { it.onRenderedFirstFrame(positionMs, state) }
+    }
+
+    // ===== 内核实测指标 / 其它事件：状态层合并后转发给宿主监听者 =====
+
+    override fun onFrameRateSampled(fps: Float) {
+        measuredFrameRate = fps
+        refreshStats()
+        monitorFrameRate()
+        notifyExternal { it.onFrameRateSampled(fps) }
+    }
+
+    override fun onBitrateSampled(kbps: Long) {
+        measuredBitrateKbps = kbps.toInt()
+        refreshStats()
+        notifyExternal { it.onBitrateSampled(kbps) }
+    }
+
+    override fun onDownloadSpeedSampled(bps: Long) {
+        downloadSpeedBps.value = bps
+        notifyExternal { it.onDownloadSpeedSampled(bps) }
+    }
+
+    override fun onPlaybackSpeedChanged(speed: Float) {
+        notifyExternal { it.onPlaybackSpeedChanged(speed) }
+    }
+
+    override fun onPositionDiscontinuity(reason: KernelDiscontinuityReason, positionMs: Long) {
+        notifyExternal { it.onPositionDiscontinuity(reason, positionMs) }
     }
 
     // ===== 视频画质增强 / 截图 / 信息层 / 进度预览 =====
 
+    override fun setSuperResolutionConfig(config: SuperResolutionConfig) {
+        // 能力降级：无 Effect 管线的内核强制保持关闭。
+        val target = if (capabilities.supportsVideoEffects) config else SuperResolutionConfig.DEFAULT
+        superResolutionConfig.value = target
+        enhancementController.setSuperResolution(target)
+        val mapped = target.toEnhancementMode()
+        enhancementMode.value = mapped
+        enhancementController.setMode(mapped)
+        lowFpsSinceMs = 0L
+        stabilizePositionAfterEffectSwitch()
+    }
+
     override fun setEnhancementMode(mode: VideoEnhancementMode) {
-        enhancementController.setMode(mode)
-        enhancementMode.value = mode
+        // 能力降级：无 Effect 管线的内核强制保持关闭，避免宿主偏好把状态标成「已开启」
+        // 却完全没有画面效果（也会误触发低帧率自动降级与恢复逻辑）。
+        val target = if (capabilities.supportsVideoEffects) mode else VideoEnhancementMode.OFF
+        enhancementController.setMode(target)
+        enhancementMode.value = target
+        // 详细超分配置与旧四档双向同步：自动降级 / 设置页切档时同步降低详细超分负载。
+        val cur = superResolutionConfig.value
+        val nextSr = when (target) {
+            VideoEnhancementMode.OFF -> SuperResolutionConfig.DEFAULT
+            else -> {
+                val base = if (cur.enabled) cur else cur.copy(mode = Anime4kMode.A)
+                when (target) {
+                    VideoEnhancementMode.QUALITY -> base
+                    VideoEnhancementMode.BALANCED ->
+                        if (base.quality == Anime4kQuality.HIGH) base.copy(quality = Anime4kQuality.BALANCED) else base
+                    VideoEnhancementMode.PERFORMANCE ->
+                        if (base.quality != Anime4kQuality.FAST) base.copy(quality = Anime4kQuality.FAST) else base
+                    VideoEnhancementMode.OFF -> SuperResolutionConfig.DEFAULT
+                }
+            }
+        }
+        if (nextSr != cur) {
+            superResolutionConfig.value = nextSr
+            enhancementController.setSuperResolution(nextSr)
+        }
         // 用户/自动刚切换档位：清空低帧率计时，避免刚升档就被旧采样误判自动降回。
         lowFpsSinceMs = 0L
-        // 超分（视频增强）开关会重建特效管线，画面可能短暂复位，导致时长 / 进度读数瞬间不一致
-        // （表现为「播放进度超出视频总长度」）。特效稳定后重新对齐：仅在时长尚未成功读取时补读，
-        // 并把展示进度收敛到真实时长以内。
+        stabilizePositionAfterEffectSwitch()
+    }
+
+    /** 特效切换后重新对齐时长 / 展示进度，避免短暂复位导致「进度超出总长度」。 */
+    private fun stabilizePositionAfterEffectSwitch() {
         coroutineScope.launch {
             delay(500)
-            val d = player.duration
+            val d = kernel.durationMs
             if (d > 0 && videoDurationMs.value <= 0) videoDurationMs.value = d
-            val cur = player.currentPosition
+            val cur = kernel.currentPositionMs
             if (videoDurationMs.value > 0 && cur > videoDurationMs.value) {
                 videoPositionMs.value = videoDurationMs.value
             }
@@ -1011,7 +955,7 @@ class VideoPlayerStateImpl(
     override fun setViewportSize(width: Int, height: Int) {
         val sizeChanged = width != viewportWidth || height != viewportHeight
         if (sizeChanged) {
-            trace("setViewportSize ${viewportWidth}x${viewportHeight} -> ${width}x${height} playing=${player.isPlaying}")
+            trace("setViewportSize ${viewportWidth}x${viewportHeight} -> ${width}x${height} playing=${kernel.isPlaying}")
         }
         viewportWidth = width
         viewportHeight = height
@@ -1024,27 +968,32 @@ class VideoPlayerStateImpl(
         // 里仍是按旧尺寸渲染的最后一帧，被映射到新尺寸后表现为「画面大小不正确」。
         // 推迟到下一帧重绑 surface，让 ExoPlayer 把当前帧按新尺寸重新渲染一次
         // （与换集 / 小窗重组同一手段：只重绑 surface、不改进度；播放中由新帧自然刷新，无需处理）。
-        if (sizeChanged && width > 0 && height > 0 && !player.isPlaying) {
+        if (sizeChanged && width > 0 && height > 0 && !kernel.isPlaying) {
             trace("setViewportSize schedule rebind (paused)")
             videoViewRef?.post { rebindVideoSurface() }
         }
     }
 
     override fun setColorAssistMode(mode: ColorAssistMode) {
-        enhancementController.setColorMode(mode)
-        colorAssistMode.value = mode
+        val target = if (capabilities.supportsVideoEffects) mode else ColorAssistMode.OFF
+        enhancementController.setColorMode(target)
+        colorAssistMode.value = target
     }
 
     override fun setLoopMode(mode: LoopMode) {
         loopMode.value = mode
         // 只有「单集循环」能交给播放器自己（REPEAT_MODE_ONE）；
         // 「列表循环」需要跨集切换，由宿主在播放结束回调里处理。
-        player.repeatMode =
-            if (mode == LoopMode.SINGLE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        kernel.setRepeatMode(if (mode == LoopMode.SINGLE) KernelRepeatMode.ONE else KernelRepeatMode.OFF)
     }
 
     override fun setMirrorEnabled(enabled: Boolean) {
         mirrorEnabled.value = enabled
+        applyVideoTransform()
+    }
+
+    override fun setFlipVerticalEnabled(enabled: Boolean) {
+        flipVerticalEnabled.value = enabled
         applyVideoTransform()
     }
 
@@ -1192,8 +1141,9 @@ class VideoPlayerStateImpl(
         val view = videoViewRef ?: return
         val scale = videoScale.value
         val mirror = if (mirrorEnabled.value) -1f else 1f
+        val flipV = if (flipVerticalEnabled.value) -1f else 1f
         view.scaleX = scale * mirror
-        view.scaleY = scale
+        view.scaleY = scale * flipV
         view.rotation = videoRotation.value
         view.translationX = videoOffsetX.value
         view.translationY = videoOffsetY.value
@@ -1215,19 +1165,21 @@ class VideoPlayerStateImpl(
 
     override fun onMediaSourceSwitch() {
         trace(
-            "onMediaSourceSwitch enter playbackState=${playbackStateName(player.playbackState)} " +
-                "playing=${player.isPlaying} videoSize=${player.videoSize.width}x${player.videoSize.height}",
+            "onMediaSourceSwitch enter playbackState=${playbackStateName(kernel.playbackState)} " +
+                "playing=${kernel.isPlaying} videoSize=${videoSize.value.width}x${videoSize.value.height}",
         )
         // 清掉上一集遗留状态，避免新集沿用旧读数（时长 / 进度 / 错误态 / 帧率采样）。
         // 长按手势若在切集瞬间被打断，倍速也要还原到基准值，否则新集会以 2x/4x 起播（音画不同步）。
         restoreSpeedAfterLongPress()
-        frameRateMeter.reset()
+        // 帧率 / 码率 / 网速采样窗口统一交给内核清空（各内核实现自己的指标来源）。
+        kernel.resetMetrics()
         measuredFrameRate = 0f
+        measuredBitrateKbps = 0
         lowFpsSinceMs = 0L
+        surfaceRecoveryAttempts = 0
         isError.value = false
         isEnded.value = false
         isLoading.value = true
-        speedMeter.reset()
         videoPositionMs.value = 0L
         videoProgress.value = 0f
         videoBufferedProgress.value = 0f
@@ -1248,7 +1200,7 @@ class VideoPlayerStateImpl(
         // 渲染线程繁忙 → 等 2s 抛 DETACH_SURFACE 超时报错，放宽到 8s 又变成主线程 ANR。
         // 根治办法是从不在这条路径重绑；真正需要重绑的低频场景（暂停态切全屏 / 小窗重组）
         // 仍由 setViewportSize 与 LaunchedEffect 的 rebind 分支处理。
-        trace("onMediaSourceSwitch done loading=${isLoading.value} position=${player.currentPosition}")
+        trace("onMediaSourceSwitch done loading=${isLoading.value} position=${kernel.currentPositionMs}")
     }
 
     override fun rebindVideoSurface() {
@@ -1256,12 +1208,9 @@ class VideoPlayerStateImpl(
             trace("rebindVideoSurface skip noView")
             return
         }
-        trace("rebindVideoSurface start view=${view.javaClass.simpleName}@${view.hashCode()} playing=${player.isPlaying}")
+        trace("rebindVideoSurface start view=${view.javaClass.simpleName}@${view.hashCode()} playing=${kernel.isPlaying}")
         runCatching {
-            when (view) {
-                is TextureView -> player.setVideoTextureView(view)
-                is SurfaceView -> player.setVideoSurfaceView(view)
-            }
+            kernel.setVideoSurface(view)
         }.onSuccess {
             trace("rebindVideoSurface done")
         }.onFailure {
@@ -1290,6 +1239,14 @@ class VideoPlayerStateImpl(
         videoViewRef = view
         // 换绑 / 新建 View 时把当前变换带上：镜像、缩放、旋转都要在新 View 上立即生效。
         applyVideoTransform()
+    }
+
+    /** 由渲染 View 上报输出 Surface 的可用状态，门控 GL 特效管线的 preinit 与挂载。 */
+    override fun setVideoSurfaceReady(ready: Boolean) {
+        if (surfaceReady == ready) return
+        outputSurfaceReady.value = ready
+        trace("setVideoSurfaceReady ready=$ready")
+        enhancementController.setSurfaceReady(ready)
     }
 
     override var screenshotDirProvider: (() -> java.io.File)? = null
@@ -1459,34 +1416,16 @@ class VideoPlayerStateImpl(
         }
     }
 
-    override fun onTracksChanged(tracks: Tracks) {
-        super.onTracksChanged(tracks)
-        val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
-        val format = if (group != null && group.mediaTrackGroup.length > 0) {
-            group.mediaTrackGroup.getFormat(0)
-        } else {
-            null
-        }
-        trackResolution = if (format != null && format.width > 0 && format.height > 0) {
-            "${format.width}x${format.height}"
-        } else {
-            "—"
-        }
-        trackCodec = format?.codecs ?: format?.sampleMimeType ?: "—"
-        // 平均码率优先；HLS 常只给峰值或不给，退而用 peakBitrate / 声明 bitrate，
-        // 三者都拿不到时由 bitrateMeter 实测兜底（见 refreshStats）。
-        trackBitrateKbps = when {
-            format == null -> 0
-            format.averageBitrate > 0 -> format.averageBitrate / 1000
-            format.peakBitrate > 0 -> format.peakBitrate / 1000
-            format.bitrate > 0 -> format.bitrate / 1000
-            else -> 0
-        }
-        trackFrameRate = if (format != null && format.frameRate > 0f) format.frameRate else 0f
-        frameRateMeter.reset()
+    override fun onTracksChanged(info: KernelTrackInfo) {
+        // 轨道静态信息由内核统一解析上报；实测值由内核指标事件单独刷新（见 refreshStats）。
+        trackResolution = info.resolution
+        trackCodec = info.codec
+        trackBitrateKbps = info.bitrateKbps
+        trackFrameRate = info.frameRate
         measuredFrameRate = 0f
-        bitrateMeter.reset()
+        measuredBitrateKbps = 0
         refreshStats()
+        notifyExternal { it.onTracksChanged(info) }
     }
 
     override fun registerListener() {
@@ -1514,22 +1453,65 @@ class VideoPlayerStateImpl(
         pollVideoPositionJob = null
         mainHandler.removeCallbacksAndMessages(null)
         restoreSpeedAfterLongPress()
-        frameRateMeter.reset()
-        bitrateMeter.reset()
-        speedMeter.reset()
+        kernel.resetMetrics()
+        synchronized(externalListeners) { externalListeners.clear() }
+        kernel.removeListener(this)
         videoViewRef = null
-        player.release()
+        kernel.release()
     }
 
+    // ===== VideoPlayerState 门面：宿主通过这里访问播放器，不再接触具体内核 =====
+
+    override val currentPosition: Long get() = kernel.currentPositionMs
+    override val duration: Long get() = kernel.durationMs
+    override val isPlayerPlaying: Boolean get() = kernel.isPlaying
+    override val playbackSpeed: Float get() = kernel.playbackSpeed
+
+    override fun seekTo(positionMs: Long) = kernel.seekTo(positionMs)
+    override fun prepare() = kernel.prepare()
+    override fun setPlayWhenReady(value: Boolean) { kernel.playWhenReady = value }
+    override fun setVideoSource(url: String, headers: Map<String, String>, forceAdFilter: Boolean) =
+        kernel.setVideoSource(url, headers, forceAdFilter)
+    override fun setVideoSurface(view: View) = kernel.setVideoSurface(view)
+    override fun clearVideoSurface(view: View) = kernel.clearVideoSurface(view)
+
+    override fun addEventListener(listener: KernelEventListener) {
+        synchronized(externalListeners) {
+            if (listener !in externalListeners) externalListeners.add(listener)
+        }
+    }
+
+    override fun removeEventListener(listener: KernelEventListener) {
+        synchronized(externalListeners) { externalListeners.remove(listener) }
+    }
 }
 
 
 interface VideoPlayerState {
-    val player: ExoPlayer
+    /** 当前内核实例。宿主只通过下面的门面访问播放器，不应依赖具体内核类型。 */
+    val kernel: PlayerKernel
+    /** 当前内核能力（画质增强 / 播放指标 / HLS 广告过滤等），供 UI 做能力降级。 */
+    val capabilities: KernelCapabilities
     val audioManager: AudioManager
     val window: Window
 
-    val videoSize: State<VideoSize>
+    // ===== 内核无关门面：替代原先的 playerState.player.xxx 直调 =====
+    val currentPosition: Long
+    val duration: Long
+    val isPlayerPlaying: Boolean
+    val playbackSpeed: Float
+    fun seekTo(positionMs: Long)
+    fun prepare()
+    fun setPlayWhenReady(value: Boolean)
+    fun setVideoSource(url: String, headers: Map<String, String>, forceAdFilter: Boolean = false)
+    fun setVideoSurface(view: View)
+    fun clearVideoSurface(view: View)
+
+    /** 宿主追加内核无关监听器（如弹幕跟随倍速 / seek 重排），无需接触具体内核。 */
+    fun addEventListener(listener: KernelEventListener)
+    fun removeEventListener(listener: KernelEventListener)
+
+    val videoSize: State<KernelVideoSize>
     val videoResizeMode: State<ResizeMode>
     /** 画面缩放倍数（双指缩放）；1f 为原始大小。 */
     val videoScale: State<Float>
@@ -1541,23 +1523,23 @@ interface VideoPlayerState {
 
     /** 最近一次双指缩放 / 旋转事件的时间戳（uptimeMillis）：单指拖动据此让位，避免手势打架。 */
     var lastTransformGestureMs: Long
-    val videoPositionMs: State<Long>    /*当控制组件显示时才会更新这个值，获取视频当前进度用player.currentPosition*/
+    val videoPositionMs: State<Long>    /*当控制组件显示时才会更新这个值，获取视频当前进度用kernel.currentPositionMs*/
     val videoDurationMs: State<Long>    /*视频时长*/
 
     val isFullscreen: State<Boolean>
     val isPlaying: State<Boolean>
     val isLoading: State<Boolean>
-    /** 实时下载速率（字节/秒）；由 AnalyticsListener 基于媒体分片下载量滑动窗口估算，空闲时回落到 0。 */
+    /** 实时下载速率（字节/秒）；由内核基于媒体分片下载量滑动窗口估算，空闲时回落到 0。 */
     val downloadSpeedBps: State<Long>
     val isEnded: State<Boolean>
     val isError: State<Boolean>
-    /** 播放错误回调（ExoPlayer onPlayerError 时触发），供宿主做自动切线路等处理。 */
-    var onError: ((PlaybackException?) -> Unit)?
+    /** 播放错误回调（内核上报错误时触发），供宿主做自动切线路等处理。 */
+    var onError: ((PlaybackError?) -> Unit)?
     /** 宿主注入的链路诊断日志出口；未注入时仍写 logcat。 */
     var onTrace: ((String) -> Unit)?
     /** 输出一条带当前装载 key 的诊断日志（logcat + [onTrace]）。 */
     fun trace(message: String)
-    val playbackState: State<Int>
+    val playbackState: State<KernelPlaybackState>
 
     val isSeeking: State<Boolean>
     val isLongPress: State<Boolean>
@@ -1637,6 +1619,10 @@ interface VideoPlayerState {
     val enhancementMode: State<VideoEnhancementMode>
     /** 设置增强模式，内部通过 ExoPlayer.setVideoEffects 应用对应 GlEffect。 */
     fun setEnhancementMode(mode: VideoEnhancementMode)
+    /** 详细 Anime4K 超分配置（模式 × 质量 × 线条处理）。 */
+    val superResolutionConfig: State<SuperResolutionConfig>
+    /** 设置详细超分配置；非关闭时优先于 [enhancementMode] 的旧四档链。 */
+    fun setSuperResolutionConfig(config: SuperResolutionConfig)
     /** 当前色彩辅助模式（不开启 / 红绿色弱 / 蓝黄色弱 / 灰度 / 高对比）。 */
     val colorAssistMode: State<ColorAssistMode>
     /** 设置色彩辅助模式；与画质增强共用同一条特效管线，可叠加生效。 */
@@ -1647,10 +1633,15 @@ interface VideoPlayerState {
     /** 设置循环播放模式；单集循环直接生效（播放器内置），列表循环由宿主处理跨集。 */
     fun setLoopMode(mode: LoopMode)
 
-    /** 画面是否水平镜像（只影响视频层，弹幕与控件不变）。 */
+    /** 画面是否水平镜像（左右翻转；只影响视频层，弹幕与控件不变）。 */
     val mirrorEnabled: State<Boolean>
-    /** 设置画面镜像；直接翻转 SurfaceView，不重建特效管线。 */
+    /** 设置画面水平镜像；直接翻转 TextureView，不重建特效管线。 */
     fun setMirrorEnabled(enabled: Boolean)
+
+    /** 画面是否垂直翻转（上下镜像；只影响视频层，弹幕与控件不变）。 */
+    val flipVerticalEnabled: State<Boolean>
+    /** 设置画面垂直翻转；与水平翻转可叠加，不重建特效管线。 */
+    fun setFlipVerticalEnabled(enabled: Boolean)
 
     /**
      * 后台听视频：应用退到后台（ON_STOP）时是否**不暂停**、继续出声。
@@ -1684,6 +1675,21 @@ interface VideoPlayerState {
      * 而不是播放 / 暂停）。宿主实现见 `PipController.toggleSize`。
      */
     var pipToggleSize: (() -> Unit)?
+    /**
+     * 视频手势层单击拦截钩子（宿主注入，如点击弹幕时间戳跳转）。
+     * 入参为点击点相对播放器窗口的**根坐标**；返回 true 表示该次点击已消费，不再触发默认的显隐控制条。
+     *
+     * 之所以做在视频手势层里：弹幕等 overlay 若自己挂 pointerInput 会作为上层兄弟节点
+     * 抢走全部触摸事件，导致单击 / 拖动 / 双击 / 双指缩放全部失效。
+     */
+    var onTapInterceptor: ((rootX: Float, rootY: Float) -> Boolean)?
+
+    /**
+     * 视频手势层左上角在窗口根坐标系中的位置（由 [com.tuanyingshi.videoplayer.VideoPlayer] 手势层
+     * 通过 onGloballyPositioned 上报），用于把 onTap 的局部坐标换算成根坐标。
+     */
+    var gestureOriginInRoot: Offset
+
     /** 设置视口（播放器可绘制区域）尺寸，供 Lanczos 锐化按视口缩放输出。 */
     fun setViewportSize(width: Int, height: Int)
 
@@ -1789,6 +1795,12 @@ interface VideoPlayerState {
     /** 由视频渲染层在创建承载画面的 View（TextureView / SurfaceView）时回调，供截图与变换使用。 */
     fun setVideoSurfaceView(view: View)
 
+    /** 输出 Surface 是否可用；装载特效管线与首次 prepare 都以它为门控。 */
+    val outputSurfaceReady: State<Boolean>
+
+    /** 由视频渲染层上报输出 Surface 的可用状态，供 GL 特效管线做挂载门控。 */
+    fun setVideoSurfaceReady(ready: Boolean)
+
     /**
      * 设置画面变换：缩放 [scale]（0.5–4，越界自动收敛）与旋转 [rotationDeg]（度）。
      * 双指手势每帧都会调，因此只做轻量赋值，不重建任何播放资源。
@@ -1835,6 +1847,10 @@ interface VideoPlayerControl {
     fun replayCurrent(positionMs: Long)
 
     fun setFullscreen(value: Boolean)
+
+    /** 在横屏与竖屏之间切换 Activity 方向（底部「横竖屏旋转」按钮）。 */
+    fun toggleScreenOrientation()
+
     fun setVideoResize(mode: ResizeMode)
     fun setPlaybackSpeed(speed: Float)
 }
@@ -1849,26 +1865,7 @@ data class PlayerStats(
     val frameRate: Float = 0f,
 )
 
-/** 实测码率滑动平均的样本数（分片数）。 */
-private const val BITRATE_SAMPLE_COUNT = 6
-
-/** 实测码率样本合理下限（kbps）：低于此多为极小分片 / 初始化段，丢弃。 */
-private const val BITRATE_MIN_KBPS = 32L
-
-/** 实测码率样本合理上限（kbps）：高于此多为 seek 后的超大分片，丢弃。 */
-private const val BITRATE_MAX_KBPS = 200_000L
-
-/** fallback 采样窗口下限（毫秒）：两次 load 间播得太短（seek / 卡顿）不算数。 */
-private const val BITRATE_MIN_WINDOW_MS = 200L
-
-/** fallback 采样窗口上限（毫秒）：间隔过长说明早已缓冲满，与码率无关，丢弃。 */
-private const val BITRATE_MAX_WINDOW_MS = 5000L
-
-/** 实测帧率采样窗口帧数。 */
-private const val FRAME_RATE_SAMPLE_COUNT = 24
-
-/** 实测帧率对外刷新间隔（毫秒）：播放线程高频回调，避免每帧改 Compose 状态。 */
-private const val FRAME_RATE_PUBLISH_INTERVAL_MS = 1000L
+/** 帧率 / 码率 / 网速采样常量已随指标监听迁入 Media3Kernel；这里只保留状态层自用常量。 */
 
 /** 画质增强自动降级阈值：实测渲染帧率低于此值（且持续一段时间）则自动降一档。 */
 private const val LOW_FPS_THRESHOLD = 20f

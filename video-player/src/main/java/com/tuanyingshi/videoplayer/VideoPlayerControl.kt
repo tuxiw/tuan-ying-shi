@@ -27,11 +27,15 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -63,6 +67,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.tuanyingshi.videoplayer.enhancement.Anime4kMode
+import com.tuanyingshi.videoplayer.enhancement.Anime4kQuality
+import com.tuanyingshi.videoplayer.enhancement.SuperResolutionConfig
 import com.tuanyingshi.videoplayer.enhancement.VideoEnhancementMode
 import com.tuanyingshi.videoplayer.icons.Fullscreen
 import com.tuanyingshi.videoplayer.icons.FullscreenExit
@@ -107,6 +114,12 @@ fun VideoPlayerControl(
     onRefreshClick: (() -> Unit)? = null,
     /** 「更多」面板的全部宿主能力（小窗 / 投屏 / 稍后再看 / 各类开关）。回调为 null 即不显示。 */
     moreConfig: PlayerMoreConfig = PlayerMoreConfig(),
+    /** 「跳过片头/片尾」图标按钮；为 null 时不显示。 */
+    onSkipClick: (() -> Unit)? = null,
+    /** 底栏超分下拉中的「详细超分设置」入口；为 null 时不显示详细设置项。 */
+    onSuperResolutionSettingsClick: (() -> Unit)? = null,
+    /** 底栏超分快捷档位变化回调，宿主据此持久化详细超分配置。 */
+    onSuperResolutionConfigChange: ((SuperResolutionConfig) -> Unit)? = null,
 ) {
     // 进度帧预览：拖动时异步取真实帧；取不到（源不支持 / 走代理拿不到）时降级为仅显示时间。
     // previewPositionMs 是「松手后仍短暂保留」的位置副本，纯粹为了让气泡不要闪没。
@@ -170,6 +183,7 @@ fun VideoPlayerControl(
                     screenshotEnabled = screenshotEnabled,
                     statsEnabled = statsEnabled,
                     optionsContent = optionsContent,
+                    onSkipClick = onSkipClick,
                     onSettingsClick = onSettingsClick,
                     onRefreshClick = onRefreshClick,
                     onMoreClick = { state.showMoreUi() },
@@ -181,12 +195,14 @@ fun VideoPlayerControl(
                     progressLineColor = progressLineColor,
                     state = state,
                     enabledDanmaku = danmakuEnabled,
-                onNextClick = onNextClick,
-                onDanmakuClick = onDanmakuClick,
-                // 没有选集数据（本地 / 外链播放页）就不显示「选集」入口：
-                // 点开「更多」也只是空面板，不如直接不摆出来。
-                showEpisodeShortcut = moreConfig.episodes.isNotEmpty(),
-            )
+                    onNextClick = onNextClick,
+                    onDanmakuClick = onDanmakuClick,
+                    // 没有选集数据（本地 / 外链播放页）就不显示「选集」入口：
+                    // 点开「更多」也只是空面板，不如直接不摆出来。
+                    showEpisodeShortcut = moreConfig.episodes.isNotEmpty(),
+                    onSuperResolutionSettingsClick = onSuperResolutionSettingsClick,
+                    onSuperResolutionConfigChange = onSuperResolutionConfigChange,
+                )
             }
 
             // 「更多」面板：倍速 / 画面尺寸 / 选集 等选项都收在这里（右侧竖栏 / 底部抽屉），
@@ -215,7 +231,7 @@ fun VideoPlayerControl(
     }
 }
 
-/** 顶部栏：返回 + 标题 + 画质增强下拉 / 截图 / 播放信息 + 宿主自定义入口。 */
+/** 顶部栏：返回 + 标题 + 跳过 / 截图 / 播放信息 + 宿主自定义入口。 */
 @Composable
 private fun ControlHeader(
     modifier: Modifier = Modifier,
@@ -227,6 +243,7 @@ private fun ControlHeader(
     screenshotEnabled: Boolean = true,
     statsEnabled: Boolean = true,
     optionsContent: (@Composable () -> Unit)? = null,
+    onSkipClick: (() -> Unit)? = null,
     onSettingsClick: (() -> Unit)? = null,
     onRefreshClick: (() -> Unit)? = null,
     onMoreClick: () -> Unit = {},
@@ -265,14 +282,14 @@ private fun ControlHeader(
             }
         }
 
-        // 右侧操作区：画质增强 / 截图 / 播放信息 / 宿主自定义入口 / 设置，统一间距避免拥挤
+        // 右侧操作区：跳过 / 截图 / 播放信息 / 宿主自定义入口 / 设置，统一间距避免拥挤
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 画质增强（Anime4K 超分）下拉
-            EnhancementDropdown(state = state)
-            // 截图
+            // 「跳过片头/片尾」图标按钮（原文字按钮改为图标）
+            if (onSkipClick != null) SkipIntroButton(onClick = onSkipClick)
+            // 截图（可在「编辑播放器」或播放设置里关闭并隐藏）
             if (screenshotEnabled) ScreenshotButton(state = state)
             // 播放信息层开关
             if (statsEnabled) StatsButton(state = state)
@@ -320,15 +337,20 @@ private fun ControlHeader(
     }
 }
 
-/** 画质增强模式下拉：关闭 / 性能（复原）/ 质量（复原 + 2x 超分）。 */
+/** 画质增强模式下拉：快捷档位 + 详细超分设置入口。 */
 @Composable
-private fun EnhancementDropdown(state: VideoPlayerState) {
+private fun EnhancementDropdown(
+    state: VideoPlayerState,
+    onMoreSettings: (() -> Unit)? = null,
+    onConfigChange: ((SuperResolutionConfig) -> Unit)? = null,
+) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         AdaptiveIconButton(onClick = { expanded = true }, modifier = Modifier.size(SmallIconButtonSize)) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = "画质增强")
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = "画质增强 / 超分设置")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            val current = state.superResolutionConfig.value
             val modes = listOf(
                 "关闭" to VideoEnhancementMode.OFF,
                 "性能（复原）" to VideoEnhancementMode.PERFORMANCE,
@@ -339,14 +361,35 @@ private fun EnhancementDropdown(state: VideoPlayerState) {
                 DropdownMenuItem(
                     text = { Text(label) },
                     onClick = {
-                        state.setEnhancementMode(mode)
+                        val config = when (mode) {
+                            VideoEnhancementMode.OFF -> SuperResolutionConfig.DEFAULT
+                            VideoEnhancementMode.PERFORMANCE ->
+                                current.copy(mode = Anime4kMode.A, quality = Anime4kQuality.FAST)
+                            VideoEnhancementMode.BALANCED ->
+                                current.copy(mode = Anime4kMode.A, quality = Anime4kQuality.BALANCED)
+                            VideoEnhancementMode.QUALITY ->
+                                current.copy(mode = Anime4kMode.A, quality = Anime4kQuality.HIGH)
+                        }
+                        state.setSuperResolutionConfig(config)
+                        onConfigChange?.invoke(config)
                         expanded = false
                     },
                     trailingIcon = {
-                        if (state.enhancementMode.value == mode) {
+                        if (current.toEnhancementMode() == mode) {
                             Icon(Icons.Rounded.Check, contentDescription = null)
                         }
                     }
+                )
+            }
+            if (onMoreSettings != null) {
+                Divider()
+                DropdownMenuItem(
+                    text = { Text("详细超分设置…") },
+                    leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onMoreSettings()
+                    },
                 )
             }
         }
@@ -447,7 +490,7 @@ internal fun GestureFeedbackOverlay(state: VideoPlayerState) {
             Spacer(Modifier.height(8.dp))
             if (longPress) {
                 Text(
-                    text = "${state.player.playbackParameters.speed}x 倍速播放中",
+                    text = "${state.playbackSpeed}x 倍速播放中",
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -489,6 +532,8 @@ private fun BottomControlBar(
     onNextClick: () -> Unit,
     onDanmakuClick: (Boolean) -> Unit,
     showEpisodeShortcut: Boolean = true,
+    onSuperResolutionSettingsClick: (() -> Unit)? = null,
+    onSuperResolutionConfigChange: ((SuperResolutionConfig) -> Unit)? = null,
 ) {
     val timestamp =
         remember(
@@ -504,9 +549,12 @@ private fun BottomControlBar(
     Column(modifier = modifier) {
         if (!state.isSeeking.value) {
             TimelineControl(
+                state = state,
                 timestamp = timestamp,
                 isFullScreen = state.isFullscreen.value,
-                onFullScreenToggle = { state.control.setFullscreen(!state.isFullscreen.value) }
+                onFullScreenToggle = { state.control.setFullscreen(!state.isFullscreen.value) },
+                onSuperResolutionSettingsClick = onSuperResolutionSettingsClick,
+                onSuperResolutionConfigChange = onSuperResolutionConfigChange,
             )
         }
 
@@ -551,17 +599,30 @@ private fun BottomControlBar(
 
 @Composable
 private fun TimelineControl(
+    state: VideoPlayerState,
     timestamp: String,
     isFullScreen: Boolean,
-    onFullScreenToggle: () -> Unit
+    onFullScreenToggle: () -> Unit,
+    onSuperResolutionSettingsClick: (() -> Unit)? = null,
+    onSuperResolutionConfigChange: ((SuperResolutionConfig) -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(text = timestamp, style = MaterialTheme.typography.bodySmall)
         Spacer(modifier = Modifier.weight(1.0f))
+        // 画质增强（Anime4K 超分）下拉：从顶栏移到底栏，避免顶栏图标拥挤
+        if (state.capabilities.supportsVideoEffects) {
+            EnhancementDropdown(
+                state = state,
+                onMoreSettings = onSuperResolutionSettingsClick,
+                onConfigChange = onSuperResolutionConfigChange,
+            )
+        }
+        // 横竖屏旋转：一键切换 Activity 横屏 / 竖屏
+        ScreenRotateButton(state = state)
         AdaptiveIconButton(
             modifier = Modifier.size(SmallIconButtonSize),
             onClick = onFullScreenToggle
@@ -571,6 +632,35 @@ private fun TimelineControl(
                 contentDescription = null
             )
         }
+    }
+}
+
+/** 「跳过片头/片尾」图标按钮，替代原来的文字按钮。 */
+@Composable
+private fun SkipIntroButton(onClick: () -> Unit) {
+    AdaptiveIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(SmallIconButtonSize)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.FastForward,
+            contentDescription = "跳过片头/片尾",
+        )
+    }
+}
+
+/** 横竖屏旋转：直接切换 Activity 屏幕方向，与全屏状态联动。 */
+@Composable
+private fun ScreenRotateButton(state: VideoPlayerState) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    AdaptiveIconButton(
+        onClick = { state.control.toggleScreenOrientation() },
+        modifier = Modifier.size(SmallIconButtonSize)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.ScreenRotation,
+            contentDescription = if (isLandscape) "切换为竖屏" else "切换为横屏",
+        )
     }
 }
 

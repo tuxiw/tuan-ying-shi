@@ -1,6 +1,5 @@
 package com.tuanyingshi.util
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -211,7 +210,7 @@ object ConfigBackup {
     }
 
     /**
-     * 从 [text] 读取导出内容，校验后写回 [prefs] 并提交（apply）。
+     * 从 [text] 读取导出内容，校验后写回 [prefs] 并同步提交（commit，确保重启前落盘）。
      * 仅写回文件里存在的键（合并语义），不清除未包含的分类；机器身份类键
      * （[EXCLUDED_KEYS]）始终跳过，保留本机设备标识。
      * @return 写入的键数量与元信息。
@@ -245,26 +244,39 @@ object ConfigBackup {
             }
             count++
         }
-        editor.apply()
+        // 必须同步落盘：调用方紧接着会杀进程重启（见 restartApp），
+        // apply() 是异步写盘，进程被杀时未刷盘的键值会丢失，导致「恢复成功但部分设置没生效」。
+        if (!editor.commit()) {
+            throw IllegalStateException("配置写入磁盘失败")
+        }
         return ImportResult(importedCount = count, meta = meta)
     }
 
     /**
      * 重启应用，使导入后的配置在所有模块生效。
-     * 通过启动包名对应的 LAUNCHER Intent 并清空原有任务栈实现。
+     *
+     * 必须真正结束进程：本项目所有 Prefs 均为 object 单例，配置在首次加载时读入 StateFlow /
+     * 字段并长期驻留内存，重建 Activity（finishAffinity）不会重新初始化这些单例，恢复的配置
+     * 因而不会生效——这正是「恢复成功但部分设置没变」的根因。只有杀掉进程再拉起，才能让所有
+     * 模块重新从磁盘读取配置。
+     *
+     * 流程：先投递 LAUNCHER Intent（NEW_TASK | CLEAR_TASK 清栈），再杀当前进程；杀进程会取消
+     * 尚未 deliver 的启动，故用 AlarmManager 延时投递，确保新进程稳定拉起。
      */
     fun restartApp(context: Context) {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            context.startActivity(intent)
-        }
-        if (context is Activity) {
-            context.finishAffinity()
-        } else {
-            // 非 Activity 上下文（如 Application）无法直接 finish，退而求其次杀进程
-            android.os.Process.killProcess(android.os.Process.myPid())
-        }
+        if (intent == null) return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val pi = android.app.PendingIntent.getActivity(
+            context, 0, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        alarm.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 100L, pi)
+        // 结束自身进程，使下次启动重新加载全部单例配置。
+        android.os.Process.killProcess(android.os.Process.myPid())
+        kotlin.system.exitProcess(0)
     }
 
     /** 将 SharedPreferences 中的原生值编码为 {t, v} 结构。 */

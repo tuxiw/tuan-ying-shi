@@ -1,5 +1,6 @@
 package com.tuanyingshi.videoplayer
 
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -41,7 +42,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +56,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
-import androidx.media3.common.PlaybackException
+import com.tuanyingshi.videoplayer.kernel.PlaybackError
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -139,7 +142,7 @@ private fun Modifier.defaultPlayerDragGestures(playerState: VideoPlayerState) =
                 if (absDeltaX > threshold || absDeltaY > threshold) {
                     if (absDeltaX >= threshold) {
                         isChangePosition = true
-                        gestureDownPosition = playerState.player.currentPosition
+                        gestureDownPosition = playerState.currentPosition
                     } else {
                         if (change.position.x < size.width * 0.5f) {
                             isChangeBrightness = true
@@ -295,11 +298,17 @@ private fun Modifier.defaultPlayerTapGestures(
     haptics: HapticFeedback,
 ) = this.pointerInput(Unit) {
     detectTapGestures(
-        onTap = {
-            if (playerState.isControlUiVisible.value) {
-                playerState.hideControlUi()
-            } else {
-                playerState.showControlUi()
+        onTap = { offset ->
+            // 先给宿主拦截机会（如点中弹幕时间戳跳转）：换算成根坐标后询问。
+            val origin = playerState.gestureOriginInRoot
+            val consumed = playerState.onTapInterceptor
+                ?.invoke(offset.x + origin.x, offset.y + origin.y) == true
+            if (!consumed) {
+                if (playerState.isControlUiVisible.value) {
+                    playerState.hideControlUi()
+                } else {
+                    playerState.showControlUi()
+                }
             }
         },
         onDoubleTap = {
@@ -352,6 +361,7 @@ private fun VideoPlayer(
                 .then(if (gestureEnabled) Modifier.defaultPlayerDragGestures(playerState) else Modifier)
                 .then(if (gestureEnabled) Modifier.videoTransformGestures(playerState) else Modifier)
                 .onSizeChanged { size -> playerState.setViewportSize(size.width, size.height) }
+                .onGloballyPositioned { coords -> playerState.gestureOriginInRoot = coords.positionInRoot() }
         ) {
             // 重要：这里**绝不能**用 key(url) 重建承载画面的 View。
             // Compose 中新 View 的 factory 在「组合」阶段执行、旧 View 的 onRelease
@@ -362,7 +372,7 @@ private fun VideoPlayer(
             AndroidView(
                 modifier = Modifier
                     .adaptiveLayout(
-                        aspectRatio = playerState.videoSize.value.aspectRatio(),
+                        aspectRatio = playerState.videoSize.value.aspectRatio,
                         resizeMode = playerState.videoResizeMode.value
                     ),
                 factory = { context ->
@@ -373,18 +383,69 @@ private fun VideoPlayer(
                     // 双指缩放·旋转、镜像翻转都要求完整视图变换，只有 TextureView 能做到。
                     // 代价是多一次合成（略费电），但 1080p 完全可接受。
                     TextureView(context).also { tv ->
-                        playerState.trace("surface factory create tv=${tv.hashCode()} player=${playerState.player.hashCode()}")
+                        playerState.trace("surface factory create tv=${tv.hashCode()} player=${playerState.kernel.hashCode()}")
+                        // 宿主监听 SurfaceTexture 的可用/销毁时机：特效 GL 管线只能在这段窗口内挂载，
+                        // 否则外部 intent 冷启动（Activity 窗口尚未 attach）会对无效 Surface 调用
+                        // eglCreateWindowSurface，直接触发 ExoPlaybackException。
+                        val hostSurfaceListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(
+                                surface: SurfaceTexture, width: Int, height: Int,
+                            ) {
+                                playerState.trace("surface available tv=${tv.hashCode()}")
+                                playerState.setVideoSurfaceReady(true)
+                            }
+                            override fun onSurfaceTextureSizeChanged(
+                                surface: SurfaceTexture, width: Int, height: Int,
+                            ) = Unit
+                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                playerState.trace("surface destroyed tv=${tv.hashCode()}")
+                                playerState.setVideoSurfaceReady(false)
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                        }
+                        tv.surfaceTextureListener = hostSurfaceListener
                         // 这两步是同步阻塞点：日志分前后两条，ANR 时若只有 start 没有 done 可直接定位。
                         playerState.trace("setVideoTextureView start")
-                        playerState.player.setVideoTextureView(tv)
+                        playerState.setVideoSurface(tv)
                         playerState.trace("setVideoTextureView done")
+                        // Media3 的 setVideoTextureView 会替换 SurfaceTextureListener；
+                        // 把内核监听与宿主监听合并挂回，保证「内核 output 先就绪 → 再放行特效」。
+                        val kernelSurfaceListener = tv.surfaceTextureListener
+                        if (kernelSurfaceListener != null && kernelSurfaceListener !== hostSurfaceListener) {
+                            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surface: SurfaceTexture, width: Int, height: Int,
+                                ) {
+                                    kernelSurfaceListener.onSurfaceTextureAvailable(surface, width, height)
+                                    hostSurfaceListener.onSurfaceTextureAvailable(surface, width, height)
+                                }
+                                override fun onSurfaceTextureSizeChanged(
+                                    surface: SurfaceTexture, width: Int, height: Int,
+                                ) {
+                                    kernelSurfaceListener.onSurfaceTextureSizeChanged(surface, width, height)
+                                    hostSurfaceListener.onSurfaceTextureSizeChanged(surface, width, height)
+                                }
+                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                    val hostResult = hostSurfaceListener.onSurfaceTextureDestroyed(surface)
+                                    val kernelResult = kernelSurfaceListener.onSurfaceTextureDestroyed(surface)
+                                    return hostResult || kernelResult
+                                }
+                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                    kernelSurfaceListener.onSurfaceTextureUpdated(surface)
+                                    hostSurfaceListener.onSurfaceTextureUpdated(surface)
+                                }
+                            }
+                        }
                         playerState.setVideoSurfaceView(tv)
-                        playerState.trace("surface factory bound")
+                        playerState.trace("surface factory bound available=${tv.isAvailable}")
+                        playerState.setVideoSurfaceReady(tv.isAvailable)
                     }
                 },
                 onRelease = { tv ->
                     playerState.trace("surface onRelease clearVideoTextureView tv=${tv.hashCode()}")
-                    runCatching { playerState.player.clearVideoTextureView(tv) }
+                    playerState.setVideoSurfaceReady(false)
+                    runCatching { playerState.clearVideoSurface(tv) }
                         .onFailure { playerState.trace("clearVideoTextureView FAILED ${it.message?.take(160)}") }
                 },
             )
@@ -474,7 +535,7 @@ fun VideoPlayer(
      * 若不带 key 就重试，会用旧集上下文拉起错误的重试（表现为「选第 09 集却重试第 08 集」）。
      * 回调在装载 effect 内绑定，确保同一装载周期内 key 稳定。
      */
-    onError: ((PlaybackException?, String) -> Unit) = { _, _ -> },
+    onError: ((PlaybackError?, String) -> Unit) = { _, _ -> },
     /**
      * 链路诊断日志出口（装载、surface、缓冲、首帧、错误等）。
      * 不传时播放器仍会写 logcat（tag=PlayerTrace）；传入后宿主可接入自己的持久化日志。
@@ -508,7 +569,7 @@ fun VideoPlayer(
                     // 只消费一次；App 退后台再回来不会命中（宿主没置位），不会擅自自动播放。
                     if (playerState.resumeOnReturn) {
                         playerState.resumeOnReturn = false
-                        if (!playerState.player.isPlaying) playerState.control.play()
+                        if (!playerState.isPlayerPlaying) playerState.control.play()
                     }
                 }
                 // 后台听视频开启时不暂停：用户按 Home / 锁屏时继续出声。
@@ -517,7 +578,7 @@ fun VideoPlayer(
                 Lifecycle.Event.ON_STOP -> {
                     playerState.trace("lifecycle ON_STOP bgAudio=${playerState.backgroundAudioEnabled} pip=${playerState.inPipMode}")
                     if (!playerState.backgroundAudioEnabled && !playerState.inPipMode) {
-                        playerState.player.pause()
+                        playerState.control.pause()
                     }
                 }
                 else -> Unit
@@ -544,7 +605,14 @@ fun VideoPlayer(
     // 装载 key：宿主提供了 playbackKey 就用它（每次提交新播放上下文都会变，即使 URL 相同），
     // 否则回退到 url。这样「选集 / 重试解析出相同直链」也会重新 prepare，避免卡在旧状态。
     val loadKey = if (playbackKey.isEmpty()) url else playbackKey
-    LaunchedEffect(loadKey) {
+    val outputSurfaceReady by playerState.outputSurfaceReady
+    // 必须等输出 Surface 真正可用后才 prepare：
+    // 外部 intent 冷启动时 loadEffect 通常早于 TextureView 的 onSurfaceTextureAvailable，
+    // 先 prepare 会让 Media3 用「随后被销毁」的 Surface 建立输出/帧率调度，
+    // 报 "Surface has already been released" 与 "Make sure ... has a valid Surface"。
+    // Surface 销毁重建时本 effect 会重跑，但 shouldLoadSource 会拦截同 key 的重复装载。
+    LaunchedEffect(loadKey, outputSurfaceReady) {
+        if (!outputSurfaceReady) return@LaunchedEffect
         val startedAt = SystemClock.elapsedRealtime()
         playerState.trace(
             "loadEffect enter loadKey=$loadKey url=${url.take(160)} pos=$videoPosition " +
@@ -571,20 +639,20 @@ fun VideoPlayer(
         playerState.onMediaSourceSwitch()
         // 供进度帧预览取帧使用（MediaMetadataRetriever 需要原始地址与请求头）
         playerState.setMediaSource(url, headers)
-        playerState.player.setVideoUrl(url, headers, context, forceAdFilter)
+        playerState.setVideoSource(url, headers, forceAdFilter)
         playerState.trace("loadEffect setVideoUrl done cost=${SystemClock.elapsedRealtime() - startedAt}ms")
-        playerState.player.prepare()
+        playerState.prepare()
         playerState.trace("loadEffect prepare done cost=${SystemClock.elapsedRealtime() - startedAt}ms")
-        playerState.player.seekTo(videoPosition)
-        playerState.trace("loadEffect seekTo done pos=${playerState.player.currentPosition}")
-        playerState.player.playWhenReady = true
+        playerState.seekTo(videoPosition)
+        playerState.trace("loadEffect seekTo done pos=${playerState.currentPosition}")
+        playerState.setPlayWhenReady(true)
         playerState.showControlUi()
         // 画质增强 / 色彩辅助不再在这里重建：它们已改为「首帧渲染后再挂」——
         // onMediaSourceSwitch 先把管线清空让新源裸流起播，onRenderedFirstFrame 再挂回来。
         // 若在这里延时 reapply，会在首帧挂载后又触发一次无谓的管线重建，反而引入卡顿。
         playerState.trace(
             "loadEffect done cost=${SystemClock.elapsedRealtime() - startedAt}ms " +
-                "state=${playerState.player.playbackState} playing=${playerState.player.isPlaying}",
+                "state=${playerState.playbackState.value} playing=${playerState.isPlayerPlaying}",
         )
     }
 

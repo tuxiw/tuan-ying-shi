@@ -22,6 +22,8 @@ sealed class Screen(val route: String) {
     object DanmakuSettings : Screen("danmaku_settings")
     /** 备份与恢复：用户配置导出 / 导入（恢复）。 */
     object BackupRestore : Screen("backup_restore")
+    /** 使用报告：聚合本机观影数据统计，生成二维码供扫码在网页端查看分析。 */
+    object UsageReport : Screen("usage_report")
     /** 软件更新：检查更新 / 自动检查开关。 */
     object SoftwareUpdate : Screen("software_update")
     object Notification : Screen("notification")
@@ -65,6 +67,8 @@ sealed class Screen(val route: String) {
     object Debug : Screen("debug")
     /** v1.0.2 应用日志：持久化记录播放器异常 / 资源加载 / App 自身异常，支持查看 / 导出 / 清空。 */
     object AppLog : Screen("app_log")
+    /** 设备信息：本机设备参数、HDR / 杜比 / 音视频解码器支持情况（纯本机检测）。 */
+    object DeviceInfo : Screen("device_info")
     object About : Screen("about")
 
     object Search : Screen("search") {
@@ -79,6 +83,14 @@ sealed class Screen(val route: String) {
     }
 
     object History : Screen("history")
+
+    /** 网络存储：管理 WebDAV/SMB/FTP 连接并浏览远端文件。 */
+    object NetworkStorage : Screen("network_storage")
+    /** 网络存储文件浏览：connId 指定连接，path 为远端目录（可空）。 */
+    object NetworkBrowser : Screen("network_browser/{connId}?path={path}") {
+        fun create(connId: String, path: String = ""): String =
+            "network_browser/${Uri.encode(connId)}?path=${Uri.encode(path)}"
+    }
 
     object Downloads : Screen("downloads")
 
@@ -155,10 +167,33 @@ sealed class Screen(val route: String) {
      * 外部打开的视频播放（系统/文件管理器「用本 App 打开」）。
      * uri 为 content:// / file:// / http(s):// 等；
      * title 为可选的展示标题（缺失时回退到文件名/路径片段）。
+     * returnRoute 为可选的「退出播放后返回的目标路由」：网络存储从某个远端文件夹进入播放时
+     * 带上该文件夹的 NetworkBrowser 路由，保证退出播放仍停在进入播放时所在的文件夹，
+     * 不受旋屏全屏 / Activity 重建导致浏览页目录状态丢失的影响。
      */
-    object ExternalPlayer : Screen("external/{uri}?title={title}") {
-        fun create(uri: String, title: String = "") =
-            "external/${Uri.encode(uri)}?title=${Uri.encode(title)}"
+    object ExternalPlayer : Screen("external/{uri}?title={title}&returnRoute={returnRoute}") {
+        fun create(uri: String, title: String = "", returnRoute: String? = null): String {
+            val params = buildList {
+                add("title=${Uri.encode(title)}")
+                if (!returnRoute.isNullOrBlank()) add("returnRoute=${Uri.encode(returnRoute)}")
+            }
+            return "external/${Uri.encode(uri)}?${params.joinToString("&")}"
+        }
+    }
+
+    /**
+     * 纯净播放器页：整屏只有视频画面，无任何控制栏 / 标题 / 菜单，靠手势与系统返回键操作。
+     * 用于网络存储视频播放与「用本 App 打开」的外部视频播放。
+     * 参数语义与 [ExternalPlayer] 一致（title 保留以便将来扩展，当前不展示）。
+     */
+    object BarePlayer : Screen("bare_player/{uri}?title={title}&returnRoute={returnRoute}") {
+        fun create(uri: String, title: String = "", returnRoute: String? = null): String {
+            val params = buildList {
+                add("title=${Uri.encode(title)}")
+                if (!returnRoute.isNullOrBlank()) add("returnRoute=${Uri.encode(returnRoute)}")
+            }
+            return "bare_player/${Uri.encode(uri)}?${params.joinToString("&")}"
+        }
     }
 
     companion object {

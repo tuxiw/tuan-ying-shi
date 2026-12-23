@@ -29,6 +29,12 @@ enum class MoreItemKey(val label: String) {
     MIRROR("镜像翻转"),
     BACKGROUND_AUDIO("后台听视频"),
     COLOR_ASSIST("色觉辅助"),
+    SUPER_RESOLUTION("超分设置"),
+    SUBTITLES("字幕"),
+    DANMAKU_SOURCE("弹幕源"),
+    DECODER("解码器"),
+    DIAGNOSTICS("播放诊断"),
+    EQUALIZER("音频均衡器"),
     FEEDBACK("播放反馈"),
 }
 
@@ -85,5 +91,19 @@ data class PlayerMoreConfig(
     val onEditPlayer: (() -> Unit)? = null,
     /** 下载当前番剧（宿主弹选集下载面板）。仅番剧播放页提供；本地 / 外链页为 null 不显示。 */
     val onDownload: (() -> Unit)? = null,
+    /** 详细超分设置面板：A/B/C × S/M/L × 线条处理 × 记忆模式。 */
+    val onSuperResolution: (() -> Unit)? = null,
+    /** 字幕面板：导入外部字幕、切换轨道与调整时间/样式。 */
+    val onSubtitles: (() -> Unit)? = null,
+    /** 弹幕源面板：导入本地 / 网络弹幕、切换弹幕来源。 */
+    val onDanmakuSource: (() -> Unit)? = null,
+    /** 解码器设置面板。 */
+    val onDecoder: (() -> Unit)? = null,
+    /** 播放诊断面板。 */
+    val onDiagnostics: (() -> Unit)? = null,
+    /** 音频均衡器面板。 */
+    val onEqualizer: (() -> Unit)? = null,
+    /** 均衡器当前是否启用，仅用于在「更多」面板显示状态。 */
+    val equalizerEnabled: Boolean = false,
     val hiddenItems: Set<MoreItemKey> = emptySet(),
 )

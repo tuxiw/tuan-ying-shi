@@ -2,6 +2,7 @@ package com.tuanyingshi.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -23,28 +24,33 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.CleanHands
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -64,6 +70,7 @@ import com.tuanyingshi.data.remote.backend.BackendAccount
 import com.tuanyingshi.ui.components.isTablet
 import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.ui.navigation.Screen
+import com.tuanyingshi.ui.onboarding.HighlightOnboardingController
 import com.tuanyingshi.ui.personalization.PersonalizationSettingsContent
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.DebugPrefs
@@ -87,8 +94,44 @@ fun SettingsScreen(
     }
 }
 
+/** 手机端列表项：图标 + 标题 + 关键词（供搜索过滤）+ 点击行为。 */
+private data class SettingEntry(
+    val key: String,
+    val title: String,
+    val icon: ImageVector,
+    val keywords: String = "",
+    val trailing: (@Composable () -> Unit)? = null,
+    val onClick: () -> Unit,
+)
+
+/** 手机端分组。 */
+private data class SettingGroup(val title: String, val entries: List<SettingEntry>)
+
+/** 平板左菜单项：id 用于右侧内容选中态。 */
+private data class SettingsMenuEntry(
+    val id: String,
+    val title: String,
+    val icon: ImageVector,
+    val keywords: String = "",
+    val onClick: () -> Unit,
+)
+
+private data class SettingsMenuGroup(val title: String, val entries: List<SettingsMenuEntry>)
+
+/** 中英文关键词都做包含匹配，搜索框输入「hdr」「杜比」「解码」也能命中设备信息。 */
+private fun matchesQuery(query: String, title: String, keywords: String): Boolean {
+    if (query.isBlank()) return true
+    val q = query.trim().lowercase()
+    return title.lowercase().contains(q) || keywords.lowercase().contains(q)
+}
+
+/** 从设置页再次启动高亮蒙层引导：蒙层会自动按步骤导航到各页面，无需手动先跳转。 */
+private fun replayOnboarding() {
+    HighlightOnboardingController.start()
+}
+
 /**
- * 手机端：列表式设置页。
+ * 手机端：列表式设置页。顶部搜索框实时过滤所有设置项。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,6 +146,212 @@ private fun SettingsListScreen(navController: NavController) {
     var proxySummary by remember { mutableStateOf(ProxyHolder.summary()) }
     // 新手引导入口易误触：用确认弹窗二次确认，避免一次轻点就全屏弹出引导页
     var showOnboardingConfirm by remember { mutableStateOf(false) }
+    // 设置项搜索关键词
+    var query by remember { mutableStateOf("") }
+
+    val groups = listOf(
+        SettingGroup("应用", buildList {
+            // 账号管理依赖后端账号接口，仅后端模式且已登录时才提供
+            if (backendMode && loggedIn) {
+                add(
+                    SettingEntry(
+                        key = "account",
+                        title = "账号管理",
+                        icon = Icons.Filled.Person,
+                        keywords = "账号 登录 用户 后端 account",
+                        onClick = { navController.navigate(Screen.AccountManage.route) },
+                    ),
+                )
+            }
+            add(
+                SettingEntry(
+                    key = "general",
+                    title = "通用",
+                    icon = Icons.Filled.CleanHands,
+                    keywords = "通用 布局 下载 播放 退出 general",
+                    onClick = { navController.navigate(Screen.General.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "notification",
+                    title = "消息通知",
+                    icon = Icons.Filled.LightMode,
+                    keywords = "消息 通知 推送 离线 notification",
+                    onClick = { navController.navigate(Screen.Notification.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "personalization",
+                    title = "个性功能",
+                    icon = Icons.Filled.Tune,
+                    keywords = "个性 个性化 主题 外观 屏保 personalization",
+                    onClick = { navController.navigate(Screen.Personalization.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "onboarding",
+                    title = "新手引导",
+                    icon = Icons.Filled.Star,
+                    keywords = "新手 引导 蒙层 高亮 教程 onboarding",
+                    onClick = { showOnboardingConfirm = true },
+                ),
+            )
+        }),
+        SettingGroup("网络与数据", listOf(
+            SettingEntry(
+                key = "service_region",
+                title = "服务区域",
+                icon = Icons.Filled.Public,
+                keywords = "服务区域 地区 线路 加速 region",
+                trailing = {
+                    Text(
+                        text = ServiceRegionPrefs.region.label,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                onClick = { navController.navigate(Screen.ServiceRegionSettings.route) },
+            ),
+            SettingEntry(
+                key = "proxy",
+                title = "代理",
+                icon = Icons.Filled.VpnKey,
+                keywords = "代理 网络 proxy",
+                trailing = {
+                    Text(
+                        text = proxySummary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                onClick = { navController.navigate(Screen.ProxySettings.route) },
+            ),
+            SettingEntry(
+                key = "cache",
+                title = "缓存",
+                icon = Icons.Filled.CleanHands,
+                keywords = "缓存 清理 存储 cache",
+                onClick = { navController.navigate(Screen.CacheSettings.route) },
+            ),
+            SettingEntry(
+                key = "backup",
+                title = "备份与恢复",
+                icon = Icons.Filled.Download,
+                keywords = "备份 恢复 配置 webdav backup",
+                onClick = { navController.navigate(Screen.BackupRestore.route) },
+            ),
+        )),
+        // 后端模式入口始终可见（便于随时开启 / 关闭）；开启后端模式后，
+        // 本地数据源 / 弹幕源切换被禁用，入口隐藏（见 SourceHolder / BackendPrefs）。
+        SettingGroup("数据", buildList {
+            add(
+                SettingEntry(
+                    key = "backend",
+                    title = "后端模式",
+                    icon = Icons.Filled.Cloud,
+                    keywords = "后端 服务器 模式 backend",
+                    trailing = {
+                        Text(
+                            text = if (backendMode) "已开启" else "未开启",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    onClick = { navController.navigate(Screen.BackendSettings.route) },
+                ),
+            )
+            if (!backendMode) {
+                add(
+                    SettingEntry(
+                        key = "data",
+                        title = "数据源管理",
+                        icon = Icons.Filled.Info,
+                        keywords = "数据源 源 规则 解析 source",
+                        onClick = { navController.navigate(Screen.DataSource.route) },
+                    ),
+                )
+                add(
+                    SettingEntry(
+                        key = "danmaku",
+                        title = "弹幕源管理",
+                        icon = Icons.Filled.Subtitles,
+                        keywords = "弹幕 源 弹幕源 danmaku",
+                        onClick = { navController.navigate(Screen.DanmakuData.route) },
+                    ),
+                )
+            }
+        }),
+        SettingGroup("其他", buildList {
+            add(
+                SettingEntry(
+                    key = "about",
+                    title = "关于 团影视",
+                    icon = Icons.Filled.Info,
+                    keywords = "关于 版本 更新日志 about",
+                    onClick = { navController.navigate(Screen.About.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "software_update",
+                    title = "软件更新",
+                    icon = Icons.Filled.SystemUpdate,
+                    keywords = "软件更新 版本 升级 update",
+                    trailing = {
+                        Text(
+                            text = "v${UpdateChecker.currentVersionName}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    onClick = { navController.navigate(Screen.SoftwareUpdate.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "device_info",
+                    title = "设备信息",
+                    icon = Icons.Filled.Devices,
+                    keywords = "设备信息 硬件 解码 解码器 HDR 杜比 视频 音频 codec device",
+                    onClick = { navController.navigate(Screen.DeviceInfo.route) },
+                ),
+            )
+            add(
+                SettingEntry(
+                    key = "app_log",
+                    title = "应用日志",
+                    icon = Icons.Filled.Article,
+                    keywords = "应用日志 日志 导出 清空 log",
+                    trailing = {
+                        Text(
+                            text = "查看 · 导出 · 清空",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    onClick = { navController.navigate(Screen.AppLog.route) },
+                ),
+            )
+            if (debugModeEnabled) {
+                add(
+                    SettingEntry(
+                        key = "debug",
+                        title = "调试模式",
+                        icon = Icons.Filled.Tune,
+                        keywords = "调试 模式 debug",
+                        onClick = { navController.navigate(Screen.Debug.route) },
+                    ),
+                )
+            }
+        }),
+    )
+
+    val visibleGroups = groups
+        .map { group -> group.copy(entries = group.entries.filter { matchesQuery(query, it.title, it.keywords) }) }
+        .filter { it.entries.isNotEmpty() }
 
     Scaffold(
         // 外层 AppNavigation 的 Scaffold 已按 innerPadding 预留了状态栏/导航栏高度，
@@ -138,155 +387,36 @@ private fun SettingsListScreen(navController: NavController) {
                 .widthIn(max = maxContentWidth)
                 .padding(innerPadding),
         ) {
-            // ===== 应用 =====
-            SettingsSection(title = "应用") {
-                // 账号管理依赖后端账号接口，仅后端模式且已登录时才提供
-                if (backendMode && loggedIn) {
-                    SettingListItem(
-                        icon = Icons.Filled.Person,
-                        title = "账号管理",
-                        onClick = { navController.navigate(Screen.AccountManage.route) },
-                    )
-                    SectionDivider()
-                }
-                SettingListItem(
-                    icon = Icons.Filled.CleanHands,
-                    title = "通用",
-                    onClick = { navController.navigate(Screen.General.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.LightMode,
-                    title = "消息通知",
-                    onClick = { navController.navigate(Screen.Notification.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.Tune,
-                    title = "个性功能",
-                    onClick = { navController.navigate(Screen.Personalization.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.Star,
-                    title = "新手引导",
-                    onClick = { showOnboardingConfirm = true },
-                )
-            }
+            SettingsSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
 
-            // ===== 网络与数据（服务区域 + 代理 + 缓存 + 备份与恢复）=====
-            SettingsSection(title = "网络与数据") {
-                SettingListItem(
-                    icon = Icons.Filled.Public,
-                    title = "服务区域",
-                    trailing = {
-                        Text(
-                            text = ServiceRegionPrefs.region.label,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    onClick = { navController.navigate(Screen.ServiceRegionSettings.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.VpnKey,
-                    title = "代理",
-                    trailing = {
-                        Text(
-                            text = proxySummary,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    onClick = { navController.navigate(Screen.ProxySettings.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.CleanHands,
-                    title = "缓存",
-                    onClick = { navController.navigate(Screen.CacheSettings.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.Download,
-                    title = "备份与恢复",
-                    onClick = { navController.navigate(Screen.BackupRestore.route) },
-                )
-            }
-
-            // ===== 数据（后端模式 + 数据源 + 弹幕源）=====
-            // 后端模式入口始终可见（便于随时开启 / 关闭）；开启后端模式后，
-            // 本地数据源 / 弹幕源切换被禁用，入口隐藏（见 SourceHolder / BackendPrefs）。
-            SettingsSection(title = "数据") {
-                SettingListItem(
-                    icon = Icons.Filled.Cloud,
-                    title = "后端模式",
-                    trailing = {
-                        Text(
-                            text = if (backendMode) "已开启" else "未开启",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    onClick = { navController.navigate(Screen.BackendSettings.route) },
-                )
-                if (!backendMode) {
-                    SectionDivider()
-                    SettingListItem(
-                        icon = Icons.Filled.Info,
-                        title = "数据源管理",
-                        onClick = { navController.navigate(Screen.DataSource.route) },
-                    )
-                    SectionDivider()
-                    SettingListItem(
-                        icon = Icons.Filled.Subtitles,
-                        title = "弹幕源管理",
-                        onClick = { navController.navigate(Screen.DanmakuData.route) },
+            if (visibleGroups.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "没有找到相关设置",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            // ===== 其他 =====
-            SettingsSection(title = "其他") {
-                SettingListItem(
-                    icon = Icons.Filled.Info,
-                    title = "关于 团影视",
-                    onClick = { navController.navigate(Screen.About.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.SystemUpdate,
-                    title = "软件更新",
-                    trailing = {
-                        Text(
-                            text = "v${UpdateChecker.currentVersionName}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
+            visibleGroups.forEach { group ->
+                SettingsSection(title = group.title) {
+                    group.entries.forEachIndexed { index, entry ->
+                        if (index > 0) SectionDivider()
+                        SettingListItem(
+                            icon = entry.icon,
+                            title = entry.title,
+                            trailing = entry.trailing,
+                            onClick = entry.onClick,
                         )
-                    },
-                    onClick = { navController.navigate(Screen.SoftwareUpdate.route) },
-                )
-                SectionDivider()
-                SettingListItem(
-                    icon = Icons.Filled.Article,
-                    title = "应用日志",
-                    trailing = {
-                        Text(
-                            text = "查看 · 导出 · 清空",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    onClick = { navController.navigate(Screen.AppLog.route) },
-                )
-                if (debugModeEnabled) {
-                    SectionDivider()
-                    SettingListItem(
-                        icon = Icons.Filled.Tune,
-                        title = "调试模式",
-                        onClick = { navController.navigate(Screen.Debug.route) },
-                    )
+                    }
                 }
             }
 
@@ -298,11 +428,11 @@ private fun SettingsListScreen(navController: NavController) {
             AlertDialog(
                 onDismissRequest = { showOnboardingConfirm = false },
                 title = { Text("查看新手引导") },
-                text = { Text("是否重新查看新手引导？引导页会覆盖全屏，需看完或主动跳过才能返回。") },
+                text = { Text("是否重新查看新手引导？引导会以高亮蒙层依次带你浏览首页、排期表、排行榜、我的、下载、历史与设置，点「跳过」即可结束。") },
                 confirmButton = {
                     Button(onClick = {
                         showOnboardingConfirm = false
-                        navController.navigate(Screen.Onboarding.route)
+                        replayOnboarding()
                     }) { Text("查看") }
                 },
                 dismissButton = {
@@ -335,6 +465,7 @@ private fun initialSettingsSection(
         add("cache")
         add("backup")
         add("backend")
+        add("device_info")
         add("about")
         add("software_update")
         add("app_log")
@@ -350,7 +481,7 @@ private fun initialSettingsSection(
 }
 
 /**
- * 平板端：左侧设置分类菜单 + 右侧内容面板。
+ * 平板端：左侧设置分类菜单 + 右侧内容面板。左菜单同样支持关键词搜索过滤。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -366,6 +497,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
     val resetToDefaultOnReturn by SettingsNavPrefs.resetToDefaultOnReturn.collectAsStateWithLifecycle()
     // 新手引导入口易误触：用确认弹窗二次确认
     var showOnboardingConfirm by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     // 从二级页面返回后本页会重新组合（remember 状态随之丢失）：
     // selectedId 初始值按偏好决定——开关开启 → 「通用」；关闭 → 恢复上次选中的分区
     // （该分区当前不可见时回退「通用」，如后端模式下恢复「数据源管理」）。
@@ -386,6 +518,85 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
         selectedId = id
         SettingsNavPrefs.setLastSection(id)
     }
+
+    val menuGroups = listOf(
+        SettingsMenuGroup("应用", buildList {
+            if (backendMode && loggedIn) {
+                add(
+                    SettingsMenuEntry(
+                        id = "account",
+                        title = "账号管理",
+                        icon = Icons.Filled.Person,
+                        keywords = "账号 登录 用户",
+                        onClick = { navController.navigate(Screen.AccountManage.route) },
+                    ),
+                )
+            }
+            add(SettingsMenuEntry("general", "通用", Icons.Filled.CleanHands, "通用 布局 下载 播放") {
+                selectSection("general")
+            })
+            add(SettingsMenuEntry("notification", "消息通知", Icons.Filled.LightMode, "消息 通知 推送") {
+                selectSection("notification")
+            })
+            add(SettingsMenuEntry("personalization", "个性功能", Icons.Filled.Tune, "个性 主题 外观") {
+                selectSection("personalization")
+            })
+            add(SettingsMenuEntry("onboarding", "新手引导", Icons.Filled.Star, "新手 引导 蒙层 高亮") {
+                showOnboardingConfirm = true
+            })
+        }),
+        SettingsMenuGroup("网络与数据", listOf(
+            SettingsMenuEntry("service_region", "服务区域", Icons.Filled.Public, "地区 线路") {
+                selectSection("service_region")
+            },
+            SettingsMenuEntry("proxy", "代理", Icons.Filled.VpnKey, "网络 代理") {
+                selectSection("proxy")
+            },
+            SettingsMenuEntry("cache", "缓存", Icons.Filled.CleanHands, "清理 存储") {
+                selectSection("cache")
+            },
+            SettingsMenuEntry("backup", "备份与恢复", Icons.Filled.Download, "备份 恢复 配置") {
+                selectSection("backup")
+            },
+        )),
+        // 后端模式入口始终可见；后端模式下禁用数据源 / 弹幕源切换，入口隐藏（见 SourceHolder / BackendPrefs）。
+        SettingsMenuGroup("数据", buildList {
+            add(SettingsMenuEntry("backend", "后端模式", Icons.Filled.Cloud, "服务器 模式") {
+                selectSection("backend")
+            })
+            if (!backendMode) {
+                add(SettingsMenuEntry("data", "数据源管理", Icons.Filled.Info, "源 规则 解析") {
+                    selectSection("data")
+                })
+                add(SettingsMenuEntry("danmaku", "弹幕源管理", Icons.Filled.Subtitles, "弹幕 源") {
+                    selectSection("danmaku")
+                })
+            }
+        }),
+        SettingsMenuGroup("其他", buildList {
+            add(SettingsMenuEntry("about", "关于", Icons.Filled.Info, "关于 版本") {
+                selectSection("about")
+            })
+            add(SettingsMenuEntry("software_update", "软件更新", Icons.Filled.SystemUpdate, "版本 升级") {
+                selectSection("software_update")
+            })
+            add(SettingsMenuEntry("device_info", "设备信息", Icons.Filled.Devices, "硬件 解码 HDR 杜比 视频 音频") {
+                selectSection("device_info")
+            })
+            add(SettingsMenuEntry("app_log", "应用日志", Icons.Filled.Article, "日志 导出") {
+                selectSection("app_log")
+            })
+            if (debugModeEnabled) {
+                add(SettingsMenuEntry("debug", "调试模式", Icons.Filled.Tune, "调试") {
+                    navController.navigate(Screen.Debug.route)
+                })
+            }
+        }),
+    )
+
+    val visibleMenuGroups = menuGroups
+        .map { group -> group.copy(entries = group.entries.filter { matchesQuery(query, it.title, it.keywords) }) }
+        .filter { it.entries.isNotEmpty() }
 
     Row(
         modifier = Modifier
@@ -408,133 +619,31 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
+            SettingsSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
             Spacer(Modifier.height(8.dp))
 
-            MenuSectionTitle("应用")
-            // 账号管理依赖后端账号接口，仅后端模式且已登录时才提供
-            if (backendMode && loggedIn) {
-                SettingsMenuItem(
-                    id = "account",
-                    selectedId = selectedId,
-                    icon = Icons.Filled.Person,
-                    title = "账号管理",
-                    onClick = { navController.navigate(Screen.AccountManage.route) },
-                )
+            visibleMenuGroups.forEach { group ->
+                MenuSectionTitle(group.title)
+                group.entries.forEach { entry ->
+                    SettingsMenuItem(
+                        id = entry.id,
+                        selectedId = selectedId,
+                        icon = entry.icon,
+                        title = entry.title,
+                        onClick = entry.onClick,
+                    )
+                }
             }
-            SettingsMenuItem(
-                id = "general",
-                selectedId = selectedId,
-                icon = Icons.Filled.CleanHands,
-                title = "通用",
-                onClick = { selectSection("general") },
-            )
-            SettingsMenuItem(
-                id = "notification",
-                selectedId = selectedId,
-                icon = Icons.Filled.LightMode,
-                title = "消息通知",
-                onClick = { selectSection("notification") },
-            )
-            SettingsMenuItem(
-                id = "personalization",
-                selectedId = selectedId,
-                icon = Icons.Filled.Tune,
-                title = "个性功能",
-                onClick = { selectSection("personalization") },
-            )
-            SettingsMenuItem(
-                id = "onboarding",
-                selectedId = selectedId,
-                icon = Icons.Filled.Star,
-                title = "新手引导",
-                onClick = { showOnboardingConfirm = true },
-            )
-
-            MenuSectionTitle("网络与数据")
-            SettingsMenuItem(
-                id = "service_region",
-                selectedId = selectedId,
-                icon = Icons.Filled.Public,
-                title = "服务区域",
-                onClick = { selectSection("service_region") },
-            )
-            SettingsMenuItem(
-                id = "proxy",
-                selectedId = selectedId,
-                icon = Icons.Filled.VpnKey,
-                title = "代理",
-                onClick = { selectSection("proxy") },
-            )
-            SettingsMenuItem(
-                id = "cache",
-                selectedId = selectedId,
-                icon = Icons.Filled.CleanHands,
-                title = "缓存",
-                onClick = { selectSection("cache") },
-            )
-            SettingsMenuItem(
-                id = "backup",
-                selectedId = selectedId,
-                icon = Icons.Filled.Download,
-                title = "备份与恢复",
-                onClick = { selectSection("backup") },
-            )
-
-            // 后端模式入口始终可见；后端模式下禁用数据源 / 弹幕源切换，入口隐藏（见 SourceHolder / BackendPrefs）。
-            MenuSectionTitle("数据")
-            SettingsMenuItem(
-                id = "backend",
-                selectedId = selectedId,
-                icon = Icons.Filled.Cloud,
-                title = "后端模式",
-                onClick = { selectSection("backend") },
-            )
-            if (!backendMode) {
-                SettingsMenuItem(
-                    id = "data",
-                    selectedId = selectedId,
-                    icon = Icons.Filled.Info,
-                    title = "数据源管理",
-                    onClick = { selectSection("data") },
-                )
-                SettingsMenuItem(
-                    id = "danmaku",
-                    selectedId = selectedId,
-                    icon = Icons.Filled.Subtitles,
-                    title = "弹幕源管理",
-                    onClick = { selectSection("danmaku") },
-                )
-            }
-
-            MenuSectionTitle("其他")
-            SettingsMenuItem(
-                id = "about",
-                selectedId = selectedId,
-                icon = Icons.Filled.Info,
-                title = "关于",
-                onClick = { selectSection("about") },
-            )
-            SettingsMenuItem(
-                id = "software_update",
-                selectedId = selectedId,
-                icon = Icons.Filled.SystemUpdate,
-                title = "软件更新",
-                onClick = { selectSection("software_update") },
-            )
-            SettingsMenuItem(
-                id = "app_log",
-                selectedId = selectedId,
-                icon = Icons.Filled.Article,
-                title = "应用日志",
-                onClick = { selectSection("app_log") },
-            )
-            if (debugModeEnabled) {
-                SettingsMenuItem(
-                    id = "debug",
-                    selectedId = selectedId,
-                    icon = Icons.Filled.Tune,
-                    title = "调试模式",
-                    onClick = { navController.navigate(Screen.Debug.route) },
+            if (visibleMenuGroups.isEmpty()) {
+                Text(
+                    text = "没有找到相关设置",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
                 )
             }
         }
@@ -597,6 +706,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                     BackupRestoreContent()
                 }
                 "app_log" -> AppLogContent(Modifier.fillMaxSize())
+                "device_info" -> DeviceInfoContent(Modifier.fillMaxSize())
                 else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     GeneralSettingsContent(navController)
                 }
@@ -608,11 +718,11 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
             AlertDialog(
                 onDismissRequest = { showOnboardingConfirm = false },
                 title = { Text("查看新手引导") },
-                text = { Text("是否重新查看新手引导？引导页会覆盖全屏，需看完或主动跳过才能返回。") },
+                text = { Text("是否重新查看新手引导？引导会以高亮蒙层依次带你浏览首页、排期表、排行榜、我的、下载、历史与设置，点「跳过」即可结束。") },
                 confirmButton = {
                     Button(onClick = {
                         showOnboardingConfirm = false
-                        navController.navigate(Screen.Onboarding.route)
+                        replayOnboarding()
                     }) { Text("查看") }
                 },
                 dismissButton = {
@@ -621,6 +731,58 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
             )
         }
     }
+}
+
+/** 设置页搜索框：实时过滤，输入后右侧出现清除按钮。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        placeholder = {
+            Text(
+                text = "搜索设置项",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        },
+        trailingIcon = if (query.isNotEmpty()) {
+            {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "清除搜索",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+        ),
+    )
 }
 
 /** 平板左侧菜单项。 */
@@ -766,4 +928,3 @@ private fun SectionDivider() {
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
     )
 }
-
