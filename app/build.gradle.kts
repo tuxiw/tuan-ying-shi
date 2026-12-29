@@ -15,8 +15,8 @@ android {
         applicationId = "com.tuanyingshi"
         minSdk = 24
         targetSdk = 35
-        versionCode = 116
-        versionName = "1.2.2-preview"
+        versionCode = 117
+        versionName = "1.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

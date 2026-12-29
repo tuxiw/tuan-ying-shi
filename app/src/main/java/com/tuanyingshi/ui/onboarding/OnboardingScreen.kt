@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -65,13 +64,11 @@ object HighlightTargets {
     const val SEARCH = "onboarding_search"
     const val CATEGORIES = "onboarding_categories"
     const val BOTTOM_NAV = "onboarding_bottom_nav"
-    // 页面级锚点：AppNavigation 用 TourAnchor 在每个主要页面顶部挂一个透明锚点
-    const val SCHEDULE = "onboarding_page_schedule"
-    const val RANKING = "onboarding_page_ranking"
-    const val MINE = "onboarding_page_mine"
-    const val DOWNLOADS = "onboarding_page_downloads"
-    const val HISTORY = "onboarding_page_history"
-    const val SETTINGS = "onboarding_page_settings"
+    // 「我的」页真实入口：功能网格「我的下载」、头图右上角设置图标
+    const val MINE_DOWNLOAD_ENTRY = "onboarding_mine_download_entry"
+    const val MINE_SETTINGS_ENTRY = "onboarding_mine_settings_entry"
+    // 设置页真实入口：「数据」分组下的「数据源管理」
+    const val DATA_SOURCE_ENTRY = "onboarding_data_source_entry"
 }
 
 /**
@@ -87,15 +84,16 @@ private data class GuideStep(
 )
 
 /**
- * 引导步骤：先认识首页，再依次浏览排期表 / 排行榜 / 我的 / 下载 / 历史 / 设置，
- * 最后回到首页开始体验。每一步都会自动导航到对应页面并高亮该页顶部区域。
+ * 引导步骤：认识首页（搜索 / 分类 / 底部导航）后，分别高亮「我的」页的「我的下载」、
+ * 设置图标，以及设置页的「数据源管理」入口，最后回首页结束。
+ * 不再带用户逛排期表 / 排行榜 / 下载 / 观看历史与设置页的整页内容。
  */
 private val GUIDE_STEPS = listOf(
     GuideStep(
         route = Screen.Home.route,
         targetKey = null,
         title = "欢迎使用 团影视",
-        desc = "接下来会带你依次浏览各个主要页面。随时可以点右上角「跳过」。",
+        desc = "接下来带你快速认识常用功能与入口。随时可以点右上角「跳过」。",
     ),
     GuideStep(
         route = Screen.Home.route,
@@ -113,49 +111,31 @@ private val GUIDE_STEPS = listOf(
         route = Screen.Home.route,
         targetKey = HighlightTargets.BOTTOM_NAV,
         title = "四个主页面在底部",
-        desc = "底部标签可切换首页、排期表、排行榜和「我的」。接下来带你逐个看看。",
-    ),
-    GuideStep(
-        route = Screen.Schedule.route,
-        targetKey = HighlightTargets.SCHEDULE,
-        title = "排期表",
-        desc = "按星期查看本周更新安排，追番不错过每一集。",
-    ),
-    GuideStep(
-        route = Screen.Ranking.route,
-        targetKey = HighlightTargets.RANKING,
-        title = "排行榜",
-        desc = "热门榜单按分类展示，不知道看什么时来这里找灵感。",
+        desc = "底部标签可切换首页、排期表、排行榜和「我的」，按需自行探索。",
     ),
     GuideStep(
         route = Screen.Mine.route,
-        targetKey = HighlightTargets.MINE,
-        title = "我的",
-        desc = "收藏、追番标记、评分与历史都在这里，设置入口也在本页。",
+        targetKey = HighlightTargets.MINE_DOWNLOAD_ENTRY,
+        title = "下载入口在「我的」",
+        desc = "在「我的」页点这个「我的下载」，可查看已下载番剧与进度，离线也能看。",
     ),
     GuideStep(
-        route = Screen.Downloads.route,
-        targetKey = HighlightTargets.DOWNLOADS,
-        title = "下载",
-        desc = "把番剧下载到本地，离线也能流畅观看。",
-    ),
-    GuideStep(
-        route = Screen.History.route,
-        targetKey = HighlightTargets.HISTORY,
-        title = "观看历史",
-        desc = "最近看过的番剧与剧集都记录在这里，续播更方便。",
+        route = Screen.Mine.route,
+        targetKey = HighlightTargets.MINE_SETTINGS_ENTRY,
+        title = "设置入口在「我的」",
+        desc = "「我的」页右上角这个图标就是设置，播放、弹幕、数据源等偏好都在这里调整。",
     ),
     GuideStep(
         route = Screen.Settings.route,
-        targetKey = HighlightTargets.SETTINGS,
-        title = "设置",
-        desc = "播放、弹幕、数据源、备份恢复与设备信息都可在设置里调整，顶部还支持搜索设置项。",
+        targetKey = HighlightTargets.DATA_SOURCE_ENTRY,
+        title = "数据源入口在设置页",
+        desc = "在「设置 → 数据 → 数据源管理」中管理 / 切换视频源（开启后端模式时由后端提供内容）。",
     ),
     GuideStep(
         route = Screen.Home.route,
         targetKey = null,
         title = "准备就绪",
-        desc = "主要页面都看过了，现在开始你的追番之旅吧！",
+        desc = "常用入口都介绍完了，现在开始你的追番之旅吧！",
     ),
 )
 
@@ -195,6 +175,10 @@ object HighlightOnboardingController {
 
     fun skip() = finish()
 
+    /** 当前步骤是否正聚焦到 [key]；供可滚动列表把目标条目自动滚入可视区。 */
+    fun isTargeting(key: String): Boolean =
+        _active.value && GUIDE_STEPS.getOrNull(_stepIndex.value)?.targetKey == key
+
     /** 由高亮目标控件在布局完成后上报其在窗口中的像素矩形。 */
     fun registerTarget(key: String, rect: Rect) {
         val old = _targets.value[key]
@@ -205,30 +189,6 @@ object HighlightOnboardingController {
             return
         }
         _targets.value = _targets.value + (key to rect)
-    }
-}
-
-/**
- * 页面级引导锚点：覆盖页面顶部标题区的透明控件，仅用于上报高亮位置，不拦截触摸。
- * 由 AppNavigation 叠在引导涉及的各页面之上，使引导能挖孔高亮该页标题/筛选区。
- */
-@Composable
-fun TourAnchor(
-    targetKey: String,
-    modifier: Modifier = Modifier,
-    anchorHeight: androidx.compose.ui.unit.Dp = 120.dp,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxSize(),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(anchorHeight)
-                .highlightTarget(targetKey),
-        )
     }
 }
 

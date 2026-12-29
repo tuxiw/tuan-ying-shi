@@ -121,7 +121,7 @@ Spring Boot 后端，启用账号登录、内容托管、弹幕、设备上报�
 
 | 组件 | 版本 |
 |---|---|
-| Android App | `v0.8.4` |
+| Android App | `v1.2.6` |
 | 后端 (springboot) | `1.0.0` |
 | 管理后台 (admin-web) | `1.0.0` |
 

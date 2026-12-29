@@ -105,7 +105,6 @@ import com.tuanyingshi.data.remote.backend.BackendClient
 import com.tuanyingshi.ui.onboarding.HighlightOnboardingController
 import com.tuanyingshi.ui.onboarding.HighlightOnboardingOverlay
 import com.tuanyingshi.ui.onboarding.HighlightTargets
-import com.tuanyingshi.ui.onboarding.TourAnchor
 import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.util.AnnouncePrefs
 import com.tuanyingshi.util.BackendPrefs
@@ -375,42 +374,22 @@ fun AppNavigation() {
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    ScheduleScreen(navController)
-                    TourAnchor(HighlightTargets.SCHEDULE)
-                }
-            }
+            ) { ScheduleScreen(navController) }
             composable(
                 Screen.Ranking.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    RankingScreen(navController)
-                    TourAnchor(HighlightTargets.RANKING)
-                }
-            }
+            ) { RankingScreen(navController) }
             composable(
                 Screen.Mine.route,
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    MineScreen(navController)
-                    TourAnchor(HighlightTargets.MINE)
-                }
-            }
-            composable(Screen.Settings.route) {
-                Box(Modifier.fillMaxSize()) {
-                    SettingsScreen(navController)
-                    TourAnchor(HighlightTargets.SETTINGS)
-                }
-            }
+            ) { MineScreen(navController) }
+            composable(Screen.Settings.route) { SettingsScreen(navController) }
             composable(Screen.General.route) { GeneralSettingsScreen(navController) }
             composable(Screen.LayoutSettings.route) { LayoutSettingsScreen(navController) }
             composable(Screen.DownloadSettings.route) { DownloadSettingsScreen(navController) }
@@ -481,12 +460,7 @@ fun AppNavigation() {
                 )
                 SearchScreen(navController, initialKeyword = keyword)
             }
-            composable(Screen.History.route) {
-                Box(Modifier.fillMaxSize()) {
-                    HistoryScreen(navController)
-                    TourAnchor(HighlightTargets.HISTORY)
-                }
-            }
+            composable(Screen.History.route) { HistoryScreen(navController) }
 
             composable(Screen.NetworkStorage.route) { NetworkStorageScreen(navController) }
             composable(
@@ -540,12 +514,7 @@ fun AppNavigation() {
             composable(Screen.Feedback.route) { FeedbackScreen(navController) }
             composable(Screen.AccountManage.route) { AccountManageScreen(navController) }
 
-            composable(Screen.Downloads.route) {
-                Box(Modifier.fillMaxSize()) {
-                    DownloadScreen(navController)
-                    TourAnchor(HighlightTargets.DOWNLOADS)
-                }
-            }
+            composable(Screen.Downloads.route) { DownloadScreen(navController) }
 
             composable(
                 route = Screen.DownloadGroup.route,
@@ -656,7 +625,7 @@ fun AppNavigation() {
     }
     }
     }
-    // 新手引导高亮蒙层：覆盖整页（含底部导航栏），目标由首页/底栏上报位置
+    // 新手引导高亮蒙层：覆盖整页（含底部导航栏），目标由首页顶栏/底栏及引导页上报位置
     HighlightOnboardingOverlay(navController)
     }
 

@@ -74,6 +74,8 @@ import com.tuanyingshi.data.remote.backend.BackendAccount
 import com.tuanyingshi.ui.components.isTablet
 import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.ui.navigation.Screen
+import com.tuanyingshi.ui.onboarding.HighlightTargets
+import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.ui.theme.LocalThemePackAssets
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.SourceMode
@@ -169,7 +171,9 @@ fun MineScreen(
     val fnItems = if (backendMode) {
         buildList {
             add(FnItem(Icons.Filled.Edit, "帮助反馈") { navController.navigate(Screen.Feedback.route) })
-            add(FnItem(Icons.Filled.Download, "我的下载") { navController.navigate(Screen.Downloads.route) })
+            add(FnItem(Icons.Filled.Download, "我的下载", highlightKey = HighlightTargets.MINE_DOWNLOAD_ENTRY) {
+                navController.navigate(Screen.Downloads.route)
+            })
             add(FnItem(Icons.Filled.BarChart, "使用报告") { navController.navigate(Screen.UsageReport.route) })
             add(FnItem(Icons.Filled.Cloud, "网络存储") { navController.navigate(Screen.NetworkStorage.route) })
             if (user != null) {
@@ -221,6 +225,7 @@ fun MineScreen(
                     onClick = onProfileClick,
                     onThemeStore = { navController.navigate(Screen.ThemeStore.route) },
                     onSettings = { navController.navigate(Screen.Settings.route) },
+                    settingsModifier = Modifier.highlightTarget(HighlightTargets.MINE_SETTINGS_ENTRY),
                 )
             }
 
@@ -295,6 +300,7 @@ private fun MineHeaderSection(
     onClick: () -> Unit,
     onThemeStore: () -> Unit,
     onSettings: () -> Unit,
+    settingsModifier: Modifier = Modifier,
 ) {
     val header = LocalThemePackAssets.current?.headMyselfBg
     val themeConfig by ThemePrefs.config.collectAsStateWithLifecycle()
@@ -378,7 +384,7 @@ private fun MineHeaderSection(
                     tint = Color.White,
                 )
             }
-            IconButton(onClick = onSettings) {
+            IconButton(onClick = onSettings, modifier = settingsModifier) {
                 Icon(
                     imageVector = Icons.Filled.Tune,
                     contentDescription = "设置",
@@ -621,6 +627,7 @@ private data class FnItem(
     val icon: ImageVector,
     val label: String,
     val tint: Color? = null,
+    val highlightKey: String? = null,
     val onClick: () -> Unit = {},
 )
 
@@ -635,7 +642,9 @@ private fun FunGrid(items: List<FnItem>, columns: Int) {
                         icon = fn.icon,
                         label = fn.label,
                         tint = fn.tint,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(fn.highlightKey?.let { Modifier.highlightTarget(it) } ?: Modifier),
                         onClick = fn.onClick,
                     )
                 }

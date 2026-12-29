@@ -1,5 +1,6 @@
 package com.tuanyingshi.ui.settings
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -54,15 +55,22 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
@@ -71,6 +79,8 @@ import com.tuanyingshi.ui.components.isTablet
 import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.ui.navigation.Screen
 import com.tuanyingshi.ui.onboarding.HighlightOnboardingController
+import com.tuanyingshi.ui.onboarding.HighlightTargets
+import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.ui.personalization.PersonalizationSettingsContent
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.DebugPrefs
@@ -128,6 +138,47 @@ private fun matchesQuery(query: String, title: String, keywords: String): Boolea
 /** 从设置页再次启动高亮蒙层引导：蒙层会自动按步骤导航到各页面，无需手动先跳转。 */
 private fun replayOnboarding() {
     HighlightOnboardingController.start()
+}
+
+/**
+ * 可滚动列表内的引导目标辅助：当 [key] 是当前引导步骤的目标时，先把该条目滚入可视区，
+ * 再由 [highlightTarget] 上报更新后的窗口坐标，保证高亮挖孔能对准真实按钮而非列表外坐标。
+ * [viewportModifier] 挂在滚动容器上，[itemModifier] 挂在目标条目上。
+ */
+private class OnboardingScrollTarget(
+    val viewportModifier: Modifier,
+    val itemModifier: Modifier,
+)
+
+@Composable
+private fun rememberOnboardingScrollTarget(
+    key: String,
+    scrollState: ScrollState,
+): OnboardingScrollTarget {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var viewportTop by remember { mutableStateOf<Float?>(null) }
+    var scrolled by remember { mutableStateOf(false) }
+    val active by HighlightOnboardingController.active.collectAsStateWithLifecycle()
+    LaunchedEffect(active) {
+        if (!active) scrolled = false
+    }
+    val viewportModifier = Modifier.onGloballyPositioned { viewportTop = it.positionInWindow().y }
+    val itemModifier = Modifier
+        .highlightTarget(key)
+        .onGloballyPositioned { coords ->
+            if (!HighlightOnboardingController.isTargeting(key) || scrolled) return@onGloballyPositioned
+            val top = viewportTop ?: return@onGloballyPositioned
+            val margin = with(density) { 96.dp.toPx() }
+            val delta = coords.positionInWindow().y - top - margin
+            scrolled = true
+            if (delta > 0f) {
+                scope.launch {
+                    scrollState.animateScrollTo((scrollState.value + delta).roundToInt().coerceAtLeast(0))
+                }
+            }
+        }
+    return OnboardingScrollTarget(viewportModifier, itemModifier)
 }
 
 /**
@@ -353,6 +404,9 @@ private fun SettingsListScreen(navController: NavController) {
         .map { group -> group.copy(entries = group.entries.filter { matchesQuery(query, it.title, it.keywords) }) }
         .filter { it.entries.isNotEmpty() }
 
+    val listScrollState = rememberScrollState()
+    val dataSourceTarget = rememberOnboardingScrollTarget(HighlightTargets.DATA_SOURCE_ENTRY, listScrollState)
+
     Scaffold(
         // 外层 AppNavigation 的 Scaffold 已按 innerPadding 预留了状态栏/导航栏高度，
         // 这里不能再重复扣除 systemBars（WindowInsets 是屏幕全局值，不会因父布局偏移变小），
@@ -383,7 +437,8 @@ private fun SettingsListScreen(navController: NavController) {
                 .fillMaxSize()
                 // 设置项一多（应用/数据/其他三组 + 调试模式等条件入口）会超出手机屏幕，
                 // 必须可滚动，否则底部项（如「其他」里的调试模式入口）被截断且无法触达
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(listScrollState)
+                .then(dataSourceTarget.viewportModifier)
                 .widthIn(max = maxContentWidth)
                 .padding(innerPadding),
         ) {
@@ -414,6 +469,7 @@ private fun SettingsListScreen(navController: NavController) {
                             icon = entry.icon,
                             title = entry.title,
                             trailing = entry.trailing,
+                            modifier = if (entry.key == "data") dataSourceTarget.itemModifier else Modifier,
                             onClick = entry.onClick,
                         )
                     }
@@ -428,7 +484,7 @@ private fun SettingsListScreen(navController: NavController) {
             AlertDialog(
                 onDismissRequest = { showOnboardingConfirm = false },
                 title = { Text("查看新手引导") },
-                text = { Text("是否重新查看新手引导？引导会以高亮蒙层依次带你浏览首页、排期表、排行榜、我的、下载、历史与设置，点「跳过」即可结束。") },
+                text = { Text("是否重新查看新手引导？引导会以高亮蒙层带你认识首页、「我的」页的下载与设置入口，以及设置页的数据源入口，点「跳过」即可结束。") },
                 confirmButton = {
                     Button(onClick = {
                         showOnboardingConfirm = false
@@ -598,6 +654,9 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
         .map { group -> group.copy(entries = group.entries.filter { matchesQuery(query, it.title, it.keywords) }) }
         .filter { it.entries.isNotEmpty() }
 
+    val menuScrollState = rememberScrollState()
+    val dataSourceTarget = rememberOnboardingScrollTarget(HighlightTargets.DATA_SOURCE_ENTRY, menuScrollState)
+
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -609,7 +668,8 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                 .width(280.dp)
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.surface)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(menuScrollState)
+                .then(dataSourceTarget.viewportModifier)
                 .padding(vertical = 16.dp),
         ) {
             Text(
@@ -634,6 +694,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                         selectedId = selectedId,
                         icon = entry.icon,
                         title = entry.title,
+                        modifier = if (entry.id == "data") dataSourceTarget.itemModifier else Modifier,
                         onClick = entry.onClick,
                     )
                 }
@@ -718,7 +779,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
             AlertDialog(
                 onDismissRequest = { showOnboardingConfirm = false },
                 title = { Text("查看新手引导") },
-                text = { Text("是否重新查看新手引导？引导会以高亮蒙层依次带你浏览首页、排期表、排行榜、我的、下载、历史与设置，点「跳过」即可结束。") },
+                text = { Text("是否重新查看新手引导？引导会以高亮蒙层带你认识首页、「我的」页的下载与设置入口，以及设置页的数据源入口，点「跳过」即可结束。") },
                 confirmButton = {
                     Button(onClick = {
                         showOnboardingConfirm = false
@@ -792,6 +853,7 @@ private fun SettingsMenuItem(
     selectedId: String,
     icon: ImageVector,
     title: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val selected = id == selectedId
@@ -812,6 +874,7 @@ private fun SettingsMenuItem(
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
+            .then(modifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -838,11 +901,13 @@ private fun SettingListItem(
     icon: ImageVector,
     title: String,
     trailing: @Composable (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(modifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
