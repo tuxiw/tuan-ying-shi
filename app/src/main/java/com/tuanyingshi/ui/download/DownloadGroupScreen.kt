@@ -81,6 +81,7 @@ fun DownloadGroupScreen(
     // 用分组里的 items（已按集号排序），不要再直接从扁平 items 过滤，否则排序丢失。
     val groupItems = groups.firstOrNull { it.detailUrl == detailUrl }?.items
         ?: items.filter { it.detailUrl == detailUrl }
+    val scanned = DownloadManager.isLocalScanUrl(detailUrl)
     val head = groupItems.firstOrNull()
     val title = head?.animeTitle ?: "下载详情"
     val img = head?.animeImg ?: ""
@@ -104,8 +105,8 @@ fun DownloadGroupScreen(
                             modifier = Modifier.padding(end = 8.dp),
                         )
                     }
-                    // 打开原番剧详情页（用下载时保存的 detailUrl）
-                    if (detailUrl.isNotBlank()) {
+                    // 打开原番剧详情页（用下载时保存的 detailUrl；扫描导入项无在线详情）
+                    if (detailUrl.isNotBlank() && !scanned) {
                         IconButton(onClick = { navController.navigate(Screen.Detail.create(detailUrl)) }) {
                             Icon(Icons.Filled.Info, contentDescription = "番剧详情")
                         }
@@ -174,7 +175,12 @@ fun DownloadGroupScreen(
     if (pendingDeleteGroup) {
         ConfirmDialog(
             title = "删除下载",
-            text = "确定删除《$title》的全部下载吗？该操作不可恢复。",
+            text = if (scanned) {
+                "《$title》为扫描导入的本地视频，移除只会删除下载记录，不会删除设备上的原文件。确定移除吗？"
+            } else {
+                "确定删除《$title》的全部下载吗？该操作不可恢复。"
+            },
+            confirmText = if (scanned) "移除记录" else "删除",
             onConfirm = { viewModel.removeGroup(detailUrl) },
             onDismiss = { pendingDeleteGroup = false },
         )
@@ -182,9 +188,15 @@ fun DownloadGroupScreen(
 
     if (pendingDeleteItem != null) {
         val it = pendingDeleteItem!!
+        val itemScanned = scanned || DownloadManager.isLocalScanUrl(it.episodeUrl)
         ConfirmDialog(
             title = "删除下载",
-            text = "确定删除《${it.episodeName}》的下载缓存吗？该操作不可恢复。",
+            text = if (itemScanned) {
+                "《${it.episodeName}》为扫描导入的本地视频，移除只会删除下载记录，不会删除设备上的原文件。确定移除吗？"
+            } else {
+                "确定删除《${it.episodeName}》的下载缓存吗？该操作不可恢复。"
+            },
+            confirmText = if (itemScanned) "移除记录" else "删除",
             onConfirm = { viewModel.remove(it) },
             onDismiss = { pendingDeleteItem = null },
         )

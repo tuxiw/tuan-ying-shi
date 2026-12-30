@@ -101,10 +101,11 @@ import com.tuanyingshi.ui.components.rememberCaptchaInputHost
 import com.tuanyingshi.ui.navigation.Screen
 
 /**
- * 数据管理页 —— 数据源配置子页。
- * 列出全部资源源（内置 + 自定义），点击即设为默认源（立即生效并持久化）；
+ * 播放资源管理页 —— 播放资源配置子页。
+ * 列出全部播放资源（内置 + 自定义），点击即设为默认资源（立即生效并持久化）；
  * 支持新增 / 编辑 / 删除（内置源可编辑但不可删除）。
  * 次元城（cycani）类源需登录，未登录点击弹出登录框。
+ * 弹弹play 仅作为番剧信息来源，在「番剧信息管理」中配置，不再出现在本页列表中。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,7 +119,7 @@ fun DataSourceScreen(
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0),
-                title = { Text("数据源管理", color = MaterialTheme.colorScheme.onBackground) },
+                title = { Text("播放资源管理", color = MaterialTheme.colorScheme.onBackground) },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(
@@ -151,7 +152,7 @@ fun DataSourceScreen(
 }
 
 /**
- * 数据源管理内容区（供手机独立页与平板设置左右布局右侧共用）。
+ * 播放资源管理内容区（供手机独立页与平板设置左右布局右侧共用）。
  * 不含 TopAppBar，由外层容器提供返回/标题。
  */
 @Composable
@@ -190,13 +191,13 @@ fun DataSourceScreenContent(
     }
 
     Box(modifier) {
-        // 内置规则源（如 hanime1）：可当主数据源，归入主列表；外部列表只保留订阅 / 用户规则，行为不变。
-        val isBuiltInRule: (ResourceSource) -> Boolean = { it.ruleId != null && it.isBuiltIn && !it.aggregateCss }
-        // 选择数据（API 源 + 「弹弹play」聚合虚拟源 + 内置规则源）；聚合源 type==Rule 但 aggregateCss=true
-        val apiSources = state.sources.filter { it.type != SourceMode.Rule || it.aggregateCss || isBuiltInRule(it) }
-        // CSS 源：订阅 / 用户自定义规则源（内置规则源已上移到主列表），聚合虚拟源除外
+        // 内置规则源：可当主播放资源，归入主列表；外部列表只保留订阅 / 用户规则，行为不变。
+        val isBuiltInRule: (ResourceSource) -> Boolean = { it.ruleId != null && it.isBuiltIn }
+        // 选择数据（API 源 + 内置规则源）
+        val apiSources = state.sources.filter { it.type != SourceMode.Rule || isBuiltInRule(it) }
+        // CSS 源：订阅 / 用户自定义规则源（内置规则源已上移到主列表）
         val cssSources = state.sources.filter {
-            it.type == SourceMode.Rule && !it.aggregateCss && !isBuiltInRule(it)
+            it.type == SourceMode.Rule && !isBuiltInRule(it)
         }
         // 选择数据：默认按角标标签分组排序（API源 在前，CSS源 在后，标签相同的保持原有顺序），
         // 点击排序按钮时再切换为按名称升 / 降序。
@@ -234,11 +235,11 @@ fun DataSourceScreenContent(
                 )
             }
 
-            // ───────────────── 数据源订阅区域 ─────────────────
+            // ───────────────── 播放资源订阅区域 ─────────────────
             item {
                 SectionHeader(
-                    title = "数据源订阅",
-                    subtitle = "可通过订阅添加多个数据源，自动定时更新订阅",
+                    title = "播放资源订阅",
+                    subtitle = "可通过订阅添加多个播放资源，自动定时更新订阅",
                     actions = {
                         IconButton(onClick = { showAddSubDialog = true }) {
                             Icon(
@@ -265,12 +266,12 @@ fun DataSourceScreenContent(
                 )
             }
 
-            // ───────────────── 数据源列表（选择数据 / 外部资源列表 Tab） ─────────────────
+            // ───────────────── 播放资源列表（选择数据 / 外部资源列表 Tab） ─────────────────
             item { Spacer(Modifier.height(8.dp)) }
             item {
                 SectionHeader(
-                    title = "数据源列表",
-                    subtitle = "选择数据后将做为番剧资源主要获取方式，外部资源将在无播放源时提供备选方案",
+                    title = "播放资源列表",
+                    subtitle = "选择后作为视频播放的主要获取方式，外部资源将在无播放源时提供备选方案；番剧信息可在「番剧信息管理」中单独配置",
                 actions = {
                     IconButton(
                         onClick = { viewModel.checkVerification() },
@@ -308,7 +309,7 @@ fun DataSourceScreenContent(
                 )
             }
 
-            // Tab 切换：选择数据（API 源 + 弹弹play 聚合源）/ 外部资源列表（订阅 + 用户添加）
+            // Tab 切换：选择数据（API 源 + 内置规则源）/ 外部资源列表（订阅 + 用户添加）
             item {
                 TabRow(
                     selectedTabIndex = selectedTab,
@@ -577,17 +578,16 @@ private fun NetworkSourceRow(
 
 /** 「选择数据」Tab 默认分组依据：返回该源在默认排序中的优先级（越小越靠前）。
  *
- * 固定顺序：次元城 > Girigiri > 嘶哩嘶哩 > 弹弹play > Hanime1，其余按引擎归类
+ * 固定顺序：次元城 > Girigiri > 嘶哩嘶哩 > Hanime1，其余按引擎归类
  * （XPATH源 → CSS源 → 兜底）。与 [SourceItem] 的角标逻辑保持一致。 */
 private fun apiTagPriority(source: ResourceSource): Int = when {
     source.type == SourceMode.Cycanime -> 0
     source.type == SourceMode.Girigiri -> 1
     source.type == SourceMode.Silisili -> 2
-    source.aggregateCss -> 3
-    source.type == SourceMode.Hanime1 -> 4
-    source.engine == RuleEngineKind.Xpath -> 5
-    source.engine == RuleEngineKind.Css -> 6
-    else -> 7
+    source.type == SourceMode.Hanime1 -> 3
+    source.engine == RuleEngineKind.Xpath -> 4
+    source.engine == RuleEngineKind.Css -> 5
+    else -> 6
 }
 
 @Composable
@@ -843,11 +843,10 @@ private fun SourceItem(
                     }
                     Spacer(Modifier.width(6.dp))
                     // 类型角标：XPATH源（Xpath 引擎规则）/ CSS源（Css 引擎规则）/ API源（原生 API 客户端源：
-                    // 次元城、Girigiri、Hanime1 与弹弹play 聚合源）
+                    // 次元城、Girigiri、Hanime1）
                     TagBadge(
                         text = when {
                             source.engine == RuleEngineKind.Xpath -> "XPATH源"
-                            source.aggregateCss -> "API源"
                             source.engine == RuleEngineKind.Css -> "CSS源"
                             source.type == SourceMode.Cycanime -> "API源"
                             source.type == SourceMode.Girigiri -> "API源"
@@ -866,9 +865,9 @@ private fun SourceItem(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         )
                     }
-                    if (source.type != SourceMode.Rule || source.aggregateCss) {
+                    if (source.type != SourceMode.Rule) {
                         Spacer(Modifier.width(6.dp))
-                        // 来源角标：内置 / 自定义（API 源与弹弹play 聚合源展示，内置标识置于第二位）
+                        // 来源角标：内置 / 自定义（API 源展示，内置标识置于第二位）
                         TagBadge(
                             text = if (source.isBuiltIn) "内置" else "自定义",
                             color = if (source.isBuiltIn) {
@@ -898,9 +897,8 @@ private fun SourceItem(
                     Text(
                         text = accountLabel
                             ?: when {
-                                source.aggregateCss -> "API 获取番剧资源，视频借外部 CSS 源"
                                 source.engine == RuleEngineKind.Xpath -> "XPATH源（自定义规则）"
-                                source.type == SourceMode.Rule && source.isBuiltIn -> "CSS源（内置规则，可作主数据源）"
+                                source.type == SourceMode.Rule && source.isBuiltIn -> "CSS源（内置规则，可作主播放资源）"
                                 source.type == SourceMode.Rule -> "CSS源（自定义规则）"
                                 else -> source.type.label()
                             },
@@ -921,7 +919,6 @@ private fun SourceItem(
                 selectable = selectable,
                 isLoggedIn = isLoggedIn,
                 sourceType = source.type,
-                isAggregate = source.aggregateCss,
                 ruleId = source.ruleId,
                 onSelect = onSelect,
                 onEdit = onEdit,
@@ -934,11 +931,10 @@ private fun SourceItem(
 }
 
 /**
- * 单个数据源项的「更多」菜单：
- * - API 源：选择资源 / 弹弹play（API 源）/ 编辑（内置源也可编辑——设置镜像网址）/ 删除 /
+ * 单个播放资源项的「更多」菜单：
+ * - API 源：选择资源 / 编辑（内置源也可编辑——设置镜像网址）/ 删除 /
  *   （次元城已登录）退出登录
  * - CSS 源：编辑（规则编辑器）/ 删除
- * - 弹弹play 聚合虚拟源：无独立域名，「编辑」禁用
  */
 @Composable
 private fun SourceItemMoreMenu(
@@ -947,7 +943,6 @@ private fun SourceItemMoreMenu(
     selectable: Boolean,
     isLoggedIn: Boolean,
     sourceType: SourceMode,
-    isAggregate: Boolean,
     ruleId: String?,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
@@ -989,8 +984,7 @@ private fun SourceItemMoreMenu(
             DropdownMenuItem(
                 text = { Text("编辑") },
                 // 编辑入口按 onEdit 的路由开放：规则源 → 规则编辑器；API 源（含内置，
-                // 用于设置镜像网址）→ 域名编辑弹窗。仅弹弹play 聚合虚拟源无独立域名可改。
-                enabled = !isAggregate,
+                // 用于设置镜像网址）→ 域名编辑弹窗。
                 onClick = {
                     menuExpanded = false
                     onEdit()
@@ -1004,7 +998,7 @@ private fun SourceItemMoreMenu(
                 },
             )
             // 调试模式（仅 Debug 构建）专属：CSS 单条规则源的深度检查工具入口
-            if (BuildConfig.DEBUG && sourceType == SourceMode.Rule && !isAggregate && !ruleId.isNullOrBlank()) {
+            if (BuildConfig.DEBUG && sourceType == SourceMode.Rule && !ruleId.isNullOrBlank()) {
                 DropdownMenuItem(
                     text = { Text("调试分析") },
                     onClick = {
@@ -1156,7 +1150,6 @@ private fun RuleSourceItem(
                 selectable = false,
                 isLoggedIn = false,
                 sourceType = source.type,
-                isAggregate = source.aggregateCss,
                 ruleId = source.ruleId,
                 onSelect = {},
                 onEdit = onEdit,
@@ -1508,10 +1501,10 @@ private fun SourceEditorDialog(
     var baseUrl by remember { mutableStateOf(editing?.baseUrl ?: "") }
     var type by remember { mutableStateOf(editing?.type ?: SourceMode.Silisili) }
     var nameError by remember { mutableStateOf<String?>(null) }
-    // 内置源：解析器类型固定（防御性判断：聚合源/规则源本就走不到这个弹窗）
+    // 内置源：解析器类型固定（防御性判断：规则源本就走不到这个弹窗）
     val typeLocked = editing != null && editing.isBuiltIn
     val isBuiltInApi =
-        editing != null && editing.isBuiltIn && !editing.aggregateCss && editing.ruleId == null
+        editing != null && editing.isBuiltIn && editing.ruleId == null
 
     AlertDialog(
         onDismissRequest = onDismiss,

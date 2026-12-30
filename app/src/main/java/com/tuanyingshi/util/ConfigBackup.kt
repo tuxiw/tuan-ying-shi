@@ -91,7 +91,8 @@ object ConfigBackup {
      *   `cache_*` 系列（图片 / 视频预览 / 搜索缓存开关）。
      * - 数据源与弹幕源：`source_rules_json` / `source_subscriptions_json` / `resource_sources`
      *   （规则、订阅、全部资源源）、`source_id`（当前选中源）、`source_mode` / `source_domain`
-     *   （源模式与域名）、`smart_source_*`（智能选源）、`dandanplay_*`（弹弹 play 接口配置）、
+     *   （源模式与域名）、`smart_source_*`（智能选源）、`anime_info_*`（番剧信息管理）、
+     *   `dandanplay_*`（弹弹 play 接口配置）、
      *   `danmaku_enabled`（弹幕拉取总开关），以及键名含 `subscription` / `source_rule` 的键。
      * - 通知与提醒：`notif_*` 前缀（离线模式提示 / 顶部提醒等）与下载进度通知开关。
      * - 其余（主题、界面、播放、下载、更新、开屏、弹幕显示、同步配置、调试等）
@@ -115,6 +116,7 @@ object ConfigBackup {
             // v1.0.2：API 源下是否自动查找 XPATH/CSS 规则源，随数据源配置一起备份
             key == "general_api_auto_lookup_rules" ||
             key.startsWith("smart_source_") ||
+            key.startsWith("anime_info_") ||
             key.startsWith("dandanplay_") ||
             key == "danmaku_enabled" ||
             key.contains("subscription") ||

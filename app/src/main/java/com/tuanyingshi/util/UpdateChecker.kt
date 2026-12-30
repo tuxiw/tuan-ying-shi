@@ -82,15 +82,30 @@ object UpdateChecker {
     /**
      * 执行一次更新检查（挂起函数）。
      * @param manual true=用户手动点击（无更新/失败也反馈）；false=启动自动检查（仅发现更新才弹窗）。
+     * @param forceOnly true=仅检查强制更新（忽略用户所选更新源与自动检查开关，非强制更新不打扰）。
      */
-    suspend fun check(manual: Boolean) {
+    suspend fun check(manual: Boolean, forceOnly: Boolean = false) {
         if (_checking.value) return
         _checking.value = true
         try {
-            when (UpdatePrefs.getSource()) {
-                UpdateSource.GITHUB_STABLE -> checkFromGithub(GithubReleaseSource.Channel.STABLE, manual)
-                UpdateSource.GITHUB_PREVIEW -> checkFromGithub(GithubReleaseSource.Channel.PREVIEW, manual)
-                UpdateSource.OFFICIAL -> checkFromOfficial(manual)
+            if (forceOnly) {
+                checkForceUpdateFromOfficial()
+            } else {
+                when (UpdatePrefs.getSource()) {
+                    UpdateSource.GITHUB_STABLE -> {
+                        // GitHub 通道无 isForceUpdate 字段，仍先检查官方清单中的强制更新，
+                        // 防止用户通过切换更新源绕过强制升级
+                        if (!checkForceUpdateFromOfficial()) {
+                            checkFromGithub(GithubReleaseSource.Channel.STABLE, manual)
+                        }
+                    }
+                    UpdateSource.GITHUB_PREVIEW -> {
+                        if (!checkForceUpdateFromOfficial()) {
+                            checkFromGithub(GithubReleaseSource.Channel.PREVIEW, manual)
+                        }
+                    }
+                    UpdateSource.OFFICIAL -> checkFromOfficial(manual)
+                }
             }
         } catch (e: Throwable) {
             if (manual) {
@@ -143,6 +158,31 @@ object UpdateChecker {
             _dialogState.value = UpdateDialogState.Available(info)
         }
     }
+
+    /**
+     * 启动时的强制更新兜底检查：即使用户关闭了「自动检查更新」或后端版本推送，
+     * 只要服务端标记 isForceUpdate=true 且版本高于本机，仍会弹出不可跳过的更新弹窗。
+     * 静默执行，普通更新不打扰用户，也不受用户所选更新源（GitHub 通道）影响。
+     */
+    private suspend fun checkForceUpdateFromOfficial(): Boolean = runCatching {
+        val forced: UpdateInfo? = if (BackendPrefs.isBackendMode()) {
+            val vo = withContext(Dispatchers.IO) {
+                BackendClient.api.checkVersion(platform = "android", versionCode = currentVersionCode)
+            }.data
+            if (vo?.forceUpdate == true && vo.hasUpdate == true) vo.toUpdateInfo() else null
+        } else {
+            val resp = withContext(Dispatchers.IO) { fetchAndParse() }
+            val data = resp.data
+            if (data?.isForceUpdate == true && data.versionCode > currentVersionCode) {
+                data.toUpdateInfo(resp.website, resp.github)
+            } else null
+        }
+        if (forced != null) {
+            _lastResult.value = UpdateResult.Available
+            _dialogState.value = UpdateDialogState.Available(forced)
+            true
+        } else false
+    }.getOrDefault(false)
 
     /** 非挂起版本：在独立作用域发起检查，供 Compose onClick / Application 启动直接调用。 */
     fun checkAsync(manual: Boolean) {

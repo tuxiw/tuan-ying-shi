@@ -24,10 +24,10 @@ import com.tuanyingshi.util.ThemeMode
 import com.tuanyingshi.util.ThemePrefs
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Pink80,
-    onPrimary = Color(0xFF3A0A22),
-    primaryContainer = Color(0xFF6E1B45),
-    onPrimaryContainer = Color(0xFFFFD9E8),
+    primary = DefaultAccent,
+    onPrimary = Color(0xFF201638),
+    primaryContainer = Color(0xFF4A367A),
+    onPrimaryContainer = Color(0xFFE8DDFF),
     secondary = Purple80,
     onSecondary = Color(0xFF2A1C44),
     tertiary = Cyan80,
@@ -49,12 +49,12 @@ private val DarkColorScheme = darkColorScheme(
     // 原先未声明，导致提示条回退到浅色背景；在此显式指定为深色底 + 浅色字。
     inverseSurface = DarkSurface,
     inverseOnSurface = OnDark,
-    inversePrimary = Pink80,
+    inversePrimary = DefaultAccent,
     outline = Color(0xFF3A3A44),
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFFB93A77),
+    primary = DefaultAccent,
     onPrimary = Color(0xFFFFFFFF),
     secondary = Color(0xFF6750A4),
     background = Color(0xFFFCFCFD),
@@ -108,9 +108,9 @@ internal fun resolveScheme(
     // 应用了套装且用户允许「跟随套装强调色」时，强调色优先取套装 color；
     // 用户关掉该开关（config.packFollowAccent=false）则保留自己的强调色设置。
     val accent = if (config.packFollowAccent && !packProps?.color.isNullOrBlank()) {
-        parseColorHex(packProps!!.color) ?: TuanyingPink
+        parseColorHex(packProps!!.color) ?: DefaultAccent
     } else {
-        parseColorHex(config.accentHex) ?: TuanyingPink
+        parseColorHex(config.accentHex) ?: DefaultAccent
     }
     // 动态色彩只在「没用套装强调色」时生效：用了套装配色就让位（不跟随套装强调色时可用）
     val packAccentActive = config.packFollowAccent && packProps != null

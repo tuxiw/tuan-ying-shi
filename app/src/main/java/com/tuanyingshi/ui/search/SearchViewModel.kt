@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.tuanyingshi.data.repository.ContentFilterRepository
 import com.tuanyingshi.domain.model.Anime
 import com.tuanyingshi.domain.repository.AnimeRepository
+import com.tuanyingshi.util.AnimeInfoPrefs
 import com.tuanyingshi.util.AppLog
 import com.tuanyingshi.util.AppLogCategory
 import com.tuanyingshi.util.SearchHistoryPrefs
@@ -15,8 +16,6 @@ import com.tuanyingshi.util.SourceHolder
 import com.tuanyingshi.util.SourceMode
 import com.tuanyingshi.util.filterContent
 import com.tuanyingshi.util.isNsfw
-import com.tuanyingshi.util.source_rule.RuleExecutor
-import com.tuanyingshi.util.source_rule.SourceRuleRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -58,6 +57,18 @@ class SearchViewModel @Inject constructor(
 
     private val _query = MutableStateFlow("")
     val query = _query.asStateFlow()
+
+    /** 番剧信息管理配置版本号；变更后按当前关键词重搜。 */
+    val infoRevision: StateFlow<Int> = AnimeInfoPrefs.revision
+    private var loadedInfoRevision: Int = AnimeInfoPrefs.revision.value
+
+    /** 仅在「番剧信息管理」变更过搜索来源时重新触发当前关键词搜索。 */
+    fun refreshIfInfoChanged() {
+        val revision = AnimeInfoPrefs.revision.value
+        if (loadedInfoRevision == revision) return
+        loadedInfoRevision = revision
+        if (_query.value.isNotBlank()) onSearch()
+    }
 
     /** 回车 / IME 搜索键的强制搜索信号：与输入即搜并存，但绕过 350ms 防抖、立即触发。 */
     private val _forceSearch = MutableStateFlow(SearchTrigger(""))
@@ -174,15 +185,9 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    /** 当前搜索涉及的源名清单（用于「正在搜索」提示）。聚合源=各 CSS 规则名。 */
+    /** 当前搜索涉及的源名清单（用于「正在搜索」提示）。 */
     private fun expectedSourceNames(mode: SourceMode): List<String> {
-        return if (mode == SourceMode.Rule && SourceHolder.currentSourceId == SourceHolder.EXTERNAL_CSS_SOURCE_ID) {
-            SourceRuleRepository.getVisible()
-                .filter { RuleExecutor.supportsCurrentPlayer(it) }
-                .map { it.name.ifBlank { it.search.baseUrl } }
-        } else {
-            listOf(SourceHolder.getResourceSource(SourceHolder.currentSourceId)?.name ?: mode.name)
-        }
+        return listOf(SourceHolder.getResourceSource(SourceHolder.currentSourceId)?.name ?: mode.name)
     }
 
     fun onQueryChange(q: String) {

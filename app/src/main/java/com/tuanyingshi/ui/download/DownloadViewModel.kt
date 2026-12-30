@@ -3,8 +3,12 @@ package com.tuanyingshi.ui.download
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tuanyingshi.domain.model.Episode
+import com.tuanyingshi.util.LocalScanPrefs
+import com.tuanyingshi.util.LocalVideoScanResult
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
@@ -47,5 +51,28 @@ class DownloadViewModel @Inject constructor(
      */
     fun migrateDownloadsTo(targetDir: File, onDone: (MigrateResult) -> Unit) {
         viewModelScope.launch { onDone(downloadManager.migrateDownloads(targetDir)) }
+    }
+
+    private val _localScan = MutableStateFlow<LocalVideoScanResult?>(null)
+    /** 下载位置未导入番剧视频的检测结果（null 表示尚未检测）。 */
+    val localScan: StateFlow<LocalVideoScanResult?> = _localScan.asStateFlow()
+
+    /** 重新检测下载位置（含子目录）中的未导入番剧视频。 */
+    fun refreshLocalScan() {
+        viewModelScope.launch { _localScan.value = downloadManager.checkLocalVideos() }
+    }
+
+    /** 扫描导入未记录的番剧视频（只写索引，不动原文件），完成后回调结果并刷新检测状态。 */
+    fun importLocalVideos(onDone: (LocalImportResult) -> Unit) {
+        viewModelScope.launch {
+            val result = downloadManager.importLocalVideos()
+            _localScan.value = downloadManager.checkLocalVideos()
+            onDone(result)
+        }
+    }
+
+    /** 忽略本次扫描提示：文件集合变化后会自动重新提示。 */
+    fun dismissLocalScan(fingerprint: String) {
+        LocalScanPrefs.markDismissed(fingerprint)
     }
 }

@@ -24,9 +24,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 
 /**
- * 「弹弹play（API 源）」聚合源：选中它作为默认数据源时，搜索 / 选集 / 播放统一走
- * [SourceRuleRepository] 中的**全部** CSS 规则源；浏览（首页 / 周表 / 分类 / 排行榜）
- * 与详情元数据仍走次元城 API。
+ * 历史遗留的「全部 CSS 规则源」聚合解析器（已不再作为可选播放资源出现在设置页），
+ * 搜索 / 选集 / 播放统一走 [SourceRuleRepository] 中的**全部** CSS 规则源；
+ * 浏览（首页 / 周表 / 分类 / 排行榜）与详情元数据仍走次元城 API。
  *
  * 性能与可见性设计（针对"全部一起太慢 / 看不到数据"）：
  * - 搜索 / 选集 / 播放对全部规则**并发**执行，而非串行累加；

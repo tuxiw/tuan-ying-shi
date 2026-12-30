@@ -75,7 +75,7 @@ import com.tuanyingshi.videoplayer.enhancement.VideoEnhancementMode
  * 播放设置页（设置 → 通用 → 播放设置）：
  *
  * 三个段：
- * 1. 通用开关：自动换集 / 自动换源 / 弹幕默认开启 / 手机端自动全屏 / 平板端自动全屏 / 弹幕设置入口
+ * 1. 通用开关：自动换集 / 自动换源 / 跳过需要验证的播放资源 / 弹幕默认开启 / 手机端自动全屏 / 平板端自动全屏 / 弹幕设置入口
  * 2. 播放行为：后台播放 / 自动跳转 / 广告过滤 / 禁用动画 / 隐身模式
  * 3. 播放参数：默认倍速 / 长按倍速 / 方向键跳转 / 跳过时长 / 控制栏消失时间 / 默认视频比例
  * 末尾：一键恢复默认设置
@@ -121,6 +121,7 @@ fun PlaybackSettingsScreen(navController: NavController) {
 fun PlaybackSettingsContent(navController: NavController? = null) {
     val autoNextEpisode by PlaybackPrefs.autoNextEpisode.collectAsStateWithLifecycle()
     val autoSwitchOnFail by PlaybackPrefs.autoSwitchOnFail.collectAsStateWithLifecycle()
+    val skipNeedsVerify by PlaybackPrefs.skipNeedsVerify.collectAsStateWithLifecycle()
     val danmakuDefaultOn by PlaybackPrefs.danmakuDefaultOn.collectAsStateWithLifecycle()
     val autoFullscreen by PlaybackPrefs.autoFullscreen.collectAsStateWithLifecycle()
     val autoFullscreenTablet by PlaybackPrefs.autoFullscreenTablet.collectAsStateWithLifecycle()
@@ -139,6 +140,13 @@ fun PlaybackSettingsContent(navController: NavController? = null) {
         desc = "播放失败时自动尝试切换线路或更换数据源，全部不可用时才提示手动选择",
         checked = autoSwitchOnFail,
         onCheckedChange = { PlaybackPrefs.setAutoSwitchOnFail(it) },
+    )
+    SwitchRow(
+        icon = Icons.Filled.Block,
+        title = "跳过需要验证的播放资源",
+        desc = "换源与自动匹配时，遇到需要过盾 / 验证码的资源直接跳过，不弹验证、不等待；仍可在播放资源页主动验证后复用",
+        checked = skipNeedsVerify,
+        onCheckedChange = { PlaybackPrefs.setSkipNeedsVerify(it) },
     )
     SwitchRow(
         icon = Icons.Filled.Subtitles,

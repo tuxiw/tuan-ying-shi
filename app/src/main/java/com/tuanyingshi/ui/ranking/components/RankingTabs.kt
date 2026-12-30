@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,8 +25,10 @@ import com.tuanyingshi.ui.ranking.RankingCategory
 /**
  * 排行榜分类 tab 行（项数由 [categories] 决定：常规源 = TV番组/剧场番组，Hanime1 = 里番/泡面番）。
  * 与外层 HorizontalPager 联动：点击 tab 通过 [onSelect] 触发 pager 滑动，选中态由 [selectedIndex] 决定。
- * - 选中态：白色文字 + 底部白色短下划线
- * - 非选中：onSurfaceVariant 灰色文字
+ *
+ * @param overImage 本行是否被 head_bg 头图覆盖。为 true 时改白色配色
+ *   （未选中白 72% / 选中纯白，指示器白色）；否则选中文字与短下划线均使用主题强调色 primary，
+ *   与首页分类标签行、排期表星期切换条保持一致。
  */
 @Composable
 fun RankingTabs(
@@ -41,6 +44,7 @@ fun RankingTabs(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val selectedColor = if (overImage) Color.White else MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -59,7 +63,7 @@ fun RankingTabs(
                 Text(
                     text = cat.label,
                     fontSize = 15.sp,
-                    color = if (isSelected) Color.White else unselectedColor,
+                    color = if (isSelected) selectedColor else unselectedColor,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
                 )
@@ -67,9 +71,9 @@ fun RankingTabs(
                     Box(
                         modifier = Modifier
                             .padding(top = 4.dp)
+                            .width(24.dp)
                             .height(3.dp)
-                            .background(Color.White, RoundedCornerShape(2.dp))
-                            .padding(horizontal = 12.dp),
+                            .background(selectedColor, RoundedCornerShape(1.5.dp)),
                     )
                 } else {
                     // 占位让选中/非选中行高一致，避免切换时整行高度跳动

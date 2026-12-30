@@ -1,5 +1,6 @@
 package com.tuanyingshi.ui.player
 
+import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -61,6 +62,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
@@ -98,7 +100,7 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * 详情页当前生效的源 id（CSS 规则源 / 资源源）：播放页按**同一源**解析详情与选集，
-     * 否则会回退到全局资源源（如「弹弹play」），导致两页数据源与选集不一致。
+     * 否则会回退到全局播放资源，导致两页数据源与选集不一致。
      */
     private val sourceId: String = savedStateHandle.get<String>("sourceId").orEmpty()
 
@@ -188,7 +190,7 @@ class PlayerViewModel @Inject constructor(
     val currentChannelIndex: StateFlow<Int> = _currentChannelIndex.asStateFlow()
 
     /**
-     * 当前生效的数据源名称 / 图标（「数据源·更换」卡片展示用）。
+     * 当前生效的播放资源名称 / 图标（「播放资源·更换」卡片展示用）。
      * 与 [_anime] 里首次加载的静态 sourceName 不同：手动换源 / 自动换源 / 详情页切源带来的
      * 候选源定位都会更新这里，保证播放页展示与详情页选择一致。
      */
@@ -314,11 +316,13 @@ class PlayerViewModel @Inject constructor(
      * 否则视为超时 → 走失败处理（自动换源 / 交还用户选择）。
      *
      * 该预算只覆盖「解析」阶段：外部资源（CSS 规则源）依赖 WebView 拦截真实视频流，
-     * 其默认拦截超时即 35s，故这里放宽到 40s 以覆盖最慢情况。链接是否可播不再由阻塞式
-     * 预检判定，而是交给 ExoPlayer 自身（LoadErrorPolicy 重试 + onPlaybackError 自动换源）
-     * 兜底；预检仅退化为后台轻量软校验、只记日志，不参与播放决策。每次切集/换源都会重新计时。
+     * 单次拦截超时 35s，嵌套模式/继续解析最多可串联两段（70s），再加播放页预热/WAF 过盾
+     * 与 webViewLock 串行等待，故放宽到 90s 作为硬上限，避免把调试页我能拿到的直链
+     * 在播放页提前掐断。链接是否可播不再由阻塞式预检判定，而是交给 ExoPlayer 自身
+     * （LoadErrorPolicy 重试 + onPlaybackError 自动换源）兜底；预检仅退化为后台轻量软校验、
+     * 只记日志，不参与播放决策。每次切集/换源都会重新计时。
      */
-    private val SOURCE_FIND_TIMEOUT_MS = 40_000L
+    private val SOURCE_FIND_TIMEOUT_MS = 90_000L
 
     /**
      * 自动换源时「查候选源」的上限：避免 [SourceCandidateProvider.buildFor] 全源扫完把播放器
@@ -334,6 +338,46 @@ class PlayerViewModel @Inject constructor(
     /** 找源倒计时剩余毫秒（每 100ms 更新一次，归零即超时切源）。 */
     private val _sourceFindRemainingMs = MutableStateFlow(0)
     val sourceFindRemainingMs: StateFlow<Int> = _sourceFindRemainingMs.asStateFlow()
+
+    /**
+     * 找源倒计时只由「最新一次解析请求」驱动：
+     * 切集 / 换源 / 自动换源可能并发触发多个解析，若各自起一个 ticker 并直接写 StateFlow，
+     * 旧请求会把剩余秒数反复拉回 90s（表现为数字来回跳动）。
+     */
+    private var sourceFindTicker: Job? = null
+    private var activeSourceFindRequestId = -1L
+
+    /** 启动倒计时并接管旧 ticker；使用单调时钟，系统时间被校正也不会回跳。 */
+    private fun beginSourceFindCountdown(requestId: Long) {
+        sourceFindTicker?.cancel()
+        activeSourceFindRequestId = requestId
+        _sourceFinding.value = true
+        _sourceFindRemainingMs.value = SOURCE_FIND_TIMEOUT_MS.toInt()
+        val start = SystemClock.elapsedRealtime()
+        sourceFindTicker = viewModelScope.launch {
+            while (isActive) {
+                val left = (SOURCE_FIND_TIMEOUT_MS - (SystemClock.elapsedRealtime() - start))
+                    .coerceAtLeast(0L)
+                _sourceFindRemainingMs.value = left.toInt()
+                if (left <= 0L) break
+                delay(100)
+            }
+        }
+    }
+
+    /** 仅当前活跃请求能收尾倒计时，避免过期请求把新请求的倒计时清掉。 */
+    private fun endSourceFindCountdown(requestId: Long) {
+        if (activeSourceFindRequestId == requestId) clearSourceFindCountdown()
+    }
+
+    /** 直接结束倒计时（命中缓存等无需解析的场景）。 */
+    private fun clearSourceFindCountdown() {
+        sourceFindTicker?.cancel()
+        sourceFindTicker = null
+        activeSourceFindRequestId = -1L
+        _sourceFinding.value = false
+        _sourceFindRemainingMs.value = 0
+    }
 
     /** 是否正在「自动切换数据源」（自动换源循环进行中），供加载区提示文案区分。 */
     private val _autoSwitchingSource = MutableStateFlow(false)
@@ -360,7 +404,7 @@ class PlayerViewModel @Inject constructor(
      * 当前集应 pin 到哪个 CSS 规则。
      *
      * 关键：判断依据是**集地址协议**，不是全局 SourceHolder.currentSource 的类型。
-     * 全局是「弹弹play 外部资源」时，详情页换到某条 CSS 规则后，集地址已是规则站 URL，
+     * 全局是内置 API 播放资源时，详情页换到某条 CSS 规则后，集地址已是规则站 URL，
      * 仍应 pin 到该规则；只有 dandanplay:// 集才必须交回 DandanplaySource 做标题匹配。
      */
     private fun pinnedRuleFor(episodeUrl: String): String? {
@@ -483,23 +527,25 @@ class PlayerViewModel @Inject constructor(
             _episodes.value = eps
 
             val foundIndex = eps.indexOfFirst { it.url == initialEpisodeUrl }.takeIf { it >= 0 }
+            // 弹弹play 仅提供番剧信息 / 选集，不是播放数据源：在播放页同样回退到当前播放资源
+            val isDandanDetail = detail.sourceId == "dandanplay" || detail.sourceName == "弹弹play"
+            val detailSourceId = detail.sourceId.takeUnless { isDandanDetail }.orEmpty()
+            val detailSourceName = detail.sourceName.takeUnless { isDandanDetail }.orEmpty()
+            val detailIconUrl = detail.iconUrl.takeUnless { isDandanDetail }.orEmpty()
+            val playerRs = SourceHolder.getResourceSource(SourceHolder.currentSourceId)
             _anime.value = AnimeDetailLite(
                 title = detail.title,
                 img = detail.img,
                 desc = detail.desc,
                 tags = detail.tags,
-                sourceId = detail.sourceId,
-                sourceName = detail.sourceName,
-                iconUrl = detail.iconUrl,
+                sourceId = detailSourceId,
+                sourceName = detailSourceName,
+                iconUrl = detailIconUrl,
             )
-            // 当前数据源展示：优先详情自带（CSS 规则源），回退当前资源源（如「次元城」）
-            _currentSourceName.value = detail.sourceName.ifBlank {
-                SourceHolder.getResourceSource(SourceHolder.currentSourceId)?.name ?: ""
-            }
-            _currentSourceIcon.value = detail.iconUrl.ifBlank {
-                SourceHolder.getResourceSource(SourceHolder.currentSourceId)?.iconUrl ?: ""
-            }
-            _currentSourceId.value = detail.sourceId.ifBlank { SourceHolder.currentSourceId }
+            // 当前数据源展示：优先详情自带（CSS 规则源），回退当前播放资源
+            _currentSourceName.value = detailSourceName.ifBlank { playerRs?.name ?: "" }
+            _currentSourceIcon.value = detailIconUrl.ifBlank { playerRs?.iconUrl ?: "" }
+            _currentSourceId.value = detailSourceId.ifBlank { SourceHolder.currentSourceId }
             _rawRelated.value = detail.relatedAnimes.orEmpty()
             loadComments()
 
@@ -525,26 +571,22 @@ class PlayerViewModel @Inject constructor(
             if (title.isBlank()) {
                 withContext(Dispatchers.Main) {
                     if (_video.value == null) {
-                        _error.value = "未找到所选资源对应的选集，请在播放页手动更换数据源"
+                        _error.value = "未找到所选资源对应的选集，请在播放页手动更换播放资源"
                     }
                 }
                 return@launch
             }
             // 用户在详情页已经明确选过源，这里的兜底定位不应再被「API 源自动查找关闭」拦住；
             // autoTrigger=false = 按用户主动换源处理，允许扫描 CSS 候选。
-            val current = if (_currentSourceId.value.isNotBlank() && _channels.value.isNotEmpty()) {
-                SourceCandidate(
-                    sourceId = _currentSourceId.value,
-                    sourceName = _currentSourceName.value,
-                    iconUrl = _currentSourceIcon.value,
-                    channels = _channels.value,
-                    channelNames = _channelNames.value,
-                    detailUrl = sourceDetailUrl,
-                    animeTitle = title,
-                )
-            } else {
-                null
-            }
+            val current = SourceCandidateProvider.currentCandidate(
+                sourceId = _currentSourceId.value,
+                sourceName = _currentSourceName.value,
+                iconUrl = _currentSourceIcon.value,
+                channels = _channels.value,
+                channelNames = _channelNames.value,
+                detailUrl = sourceDetailUrl,
+                animeTitle = title,
+            )
             val candidates = runCatching {
                 SourceCandidateProvider.buildFor(title = title, current = current, autoTrigger = false)
             }.getOrNull().orEmpty()
@@ -574,7 +616,7 @@ class PlayerViewModel @Inject constructor(
             withContext(Dispatchers.Main) {
                 matchLog("初始集未在任何候选源中找到，请手动换源", DebugLogLevel.WARN)
                 if (_video.value == null) {
-                    _error.value = "未找到所选资源对应的选集，请在播放页手动更换数据源"
+                    _error.value = "未找到所选资源对应的选集，请在播放页手动更换播放资源"
                 }
             }
         }
@@ -637,6 +679,18 @@ class PlayerViewModel @Inject constructor(
             // 不能用全局 SourceHolder.currentSource 判断——全局是弹弹play 时，详情页换到 CSS 规则源后
             // 该 pin 的规则仍要 pin，否则切集全部失败/播到别的源。
             val pinnedRuleId = pinnedRuleFor(episode.url)
+            if (!fromErrorRetry) {
+                val cached = playUrlCache[cacheKey(episode.url, pinnedRuleId)]
+                if (cached != null && isValidPlayUrl(cached.url)) {
+                    matchLog("SwitchTrace VM loadVideo cacheHit req=$requestId ep=${episode.name}", DebugLogLevel.INFO)
+                    clearSourceFindCountdown()
+                    val resume = pendingResumePositionMs.also { pendingResumePositionMs = null }
+                        ?: fetchResumePosition(episode.url)
+                    commitVideo(episode, index, channelIndex, cached, resume, requestId)
+                    prefetchRemaining(episode.url)
+                    return@launch
+                }
+            }
             matchLog(
                 "SwitchTrace VM resolveStart req=$requestId ep=${episode.name} idx=$index ch=$channelIndex " +
                     "mode=${SourceHolder.currentSourceMode} pinnedRule=$pinnedRuleId " +
@@ -647,35 +701,26 @@ class PlayerViewModel @Inject constructor(
 
             // ── 找源预算：解析必须在 SOURCE_FIND_TIMEOUT_MS 内完成，超时即走失败处理（自动换源 / 交还用户）。
             //    只覆盖解析阶段，不含预检（预检已移交后台软校验，不阻断播放）。 ──
-            _sourceFinding.value = true
-            _sourceFindRemainingMs.value = SOURCE_FIND_TIMEOUT_MS.toInt()
-            val ticker = launch {
-                val start = System.currentTimeMillis()
-                while (isActive) {
-                    val left = (SOURCE_FIND_TIMEOUT_MS - (System.currentTimeMillis() - start)).coerceAtLeast(0).toInt()
-                    _sourceFindRemainingMs.value = left
-                    if (left <= 0) break
-                    delay(100)
+            beginSourceFindCountdown(requestId)
+            val resolved = try {
+                withTimeoutOrNull(SOURCE_FIND_TIMEOUT_MS) {
+                    val res = if (pinnedRuleId != null) {
+                        // 非 API 源：仅解析当前正在播放的这一个 CSS 规则源（单源，不重匹配全部集数）
+                        animeRepository.getVideoDataByRule(pinnedRuleId, episode.url)
+                    } else {
+                        // API 源 / 首次进入（尚未确定具体源）：走默认/聚合源
+                        animeRepository.getVideoData(episode.url, SourceHolder.currentSourceMode)
+                    }
+                    // 只做解析，不再在找源预算内做阻塞式预检（慢 WebView + 慢预检曾导致外部源必超时）。
+                    // 预检移交后台软校验，可播放性最终由 ExoPlayer 加载结果 + 错误回调兜底。
+                    when (res) {
+                        is Result.Success -> FindResult.Ok(res.data)
+                        is Result.Error -> FindResult.Fail(res.error)
+                    }
                 }
+            } finally {
+                endSourceFindCountdown(requestId)
             }
-            val resolved = withTimeoutOrNull(SOURCE_FIND_TIMEOUT_MS) {
-                val res = if (pinnedRuleId != null) {
-                    // 非 API 源：仅解析当前正在播放的这一个 CSS 规则源（单源，不重匹配全部集数）
-                    animeRepository.getVideoDataByRule(pinnedRuleId, episode.url)
-                } else {
-                    // API 源 / 首次进入（尚未确定具体源）：走默认/聚合源
-                    animeRepository.getVideoData(episode.url, SourceHolder.currentSourceMode)
-                }
-                // 只做解析，不再在找源预算内做阻塞式预检（慢 WebView + 慢预检曾导致外部源必超时）。
-                // 预检移交后台软校验，可播放性最终由 ExoPlayer 加载结果 + 错误回调兜底。
-                when (res) {
-                    is Result.Success -> FindResult.Ok(res.data)
-                    is Result.Error -> FindResult.Fail(res.error)
-                }
-            }
-            ticker.cancel()
-            _sourceFinding.value = false
-            _sourceFindRemainingMs.value = 0
             val resolveCostMs = System.currentTimeMillis() - resolveStartMs
             val resolveKind = when (resolved) {
                 null -> "timeout"
@@ -927,8 +972,8 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * 后台预匹配剩余集数：用户选中的集已优先匹配并播放，这里用同一来源（非 API 源=已 pin 的 CSS 规则源，
-     * API 源=当前 SourceMode）并发解析其余集数并写入 [playUrlCache]，限制并发避免瞬间打满网络。
-     * 已缓存的集数会跳过；离线时直接跳过。命中缓存后用户切集即瞬时播放，无需再次联网。
+     * API 源=当前 SourceMode）在起播后延迟解析当前集邻近的少量集数并写入 [playUrlCache]，
+     * 限制并发避免抢占全局 WebView 锁、拖慢当前播放。已缓存的集数会跳过；离线时直接跳过。
      */
     private fun prefetchRemaining(excludeUrl: String) {
         if (!NetworkMonitor.isOnline.value) return
@@ -937,8 +982,16 @@ class PlayerViewModel @Inject constructor(
         if (all.isEmpty()) return
         matchLog("prefetchRemaining 启动后台匹配 共${all.size}集")
         viewModelScope.launch(Dispatchers.IO) {
-            val sem = Semaphore(3)
-            all.forEach { ep ->
+            // 等当前集提交给 ExoPlayer 后再启动，避免后台预匹配抢占全局 webViewLock 拖慢起播；
+            // 只预匹配当前集邻近的少量集数（WebView 抓取全局串行，全量预匹配只会让队列越排越长）
+            delay(1500L)
+            val base = all.indexOfFirst { it.url == excludeUrl }.takeIf { it >= 0 } ?: 0
+            val ordered = all.withIndex()
+                .sortedBy { kotlin.math.abs(it.index - base) }
+                .map { it.value }
+                .take(6)
+            val sem = Semaphore(2)
+            ordered.forEach { ep ->
                 // 每集按自己的协议决定规则：dandanplay:// 走聚合源标题匹配，规则站 URL 走 pin 的规则。
                 val ruleId = pinnedRuleFor(ep.url)
                 val key = cacheKey(ep.url, ruleId)
@@ -973,9 +1026,10 @@ class PlayerViewModel @Inject constructor(
         return null
     }
 
-    private fun extractEpisodeNumber(name: String): Int? {
-        return Regex("(\\d+)").find(name)?.value?.toIntOrNull()
-    }
+    private val episodeNumberRegex = Regex("(\\d+)")
+
+    private fun extractEpisodeNumber(name: String): Int? =
+        episodeNumberRegex.find(name)?.value?.toIntOrNull()
 
     /** 单源「找可播放链接」的解析结果（解析阶段结论；可播放性交给播放器兜底，不在预算内阻塞判定）。 */
     private sealed interface FindResult {
@@ -1167,20 +1221,16 @@ class PlayerViewModel @Inject constructor(
             val v = _video.value
             val a = _anime.value
             val srcId = v?.sourceId ?: a?.sourceId ?: ""
-            val current = if (srcId.isNotBlank() && _channels.value.isNotEmpty()) {
-                SourceCandidate(
-                    sourceId = srcId,
-                    sourceName = (v?.sourceName ?: a?.sourceName ?: "").ifBlank {
-                        SourceHolder.getResourceSource(srcId)?.name ?: srcId
-                    },
-                    iconUrl = v?.iconUrl ?: a?.iconUrl ?: "",
-                    channels = _channels.value,
-                    channelNames = _channelNames.value,
-                    animeTitle = a?.title.orEmpty(),
-                )
-            } else {
-                null
-            }
+            val current = SourceCandidateProvider.currentCandidate(
+                sourceId = srcId,
+                sourceName = (v?.sourceName ?: a?.sourceName ?: "").ifBlank {
+                    SourceHolder.getResourceSource(srcId)?.name ?: srcId
+                },
+                iconUrl = v?.iconUrl ?: a?.iconUrl ?: "",
+                channels = _channels.value,
+                channelNames = _channelNames.value,
+                animeTitle = a?.title.orEmpty(),
+            )
             // 自动换源：查候选时不要全源扫完（那会卡几十秒），有可用数据即结束，
             // 并套上超时保险，避免播放器长时间卡在「正在自动切换数据源…」。
             val candidates = runCatching {
@@ -1319,6 +1369,7 @@ class PlayerViewModel @Inject constructor(
         if (cached != null && isValidPlayUrl(cached.url)) {
             // 后台已匹配到该集 → 直接播放，不再走网络；并继续把其余集数也匹配上
             matchLog("SwitchTrace VM cacheHit req=$requestId ep=${episode.name} url=${cached.url.take(160)}", DebugLogLevel.INFO)
+            clearSourceFindCountdown()
             viewModelScope.launch {
                 val resume = fetchResumePosition(episode.url)
                 commitVideo(episode, index, _currentChannelIndex.value, cached, resume, requestId)
@@ -1427,7 +1478,7 @@ class PlayerViewModel @Inject constructor(
         if (title.isBlank()) return
         if (force) SourceCandidateProvider.invalidate(title)
         // 当前源（播放页已成功加载）作为兜底候选，保证选择器至少 1 个可用源。
-        // 注意：资源源（如弹弹play）的 detail.sourceId/sourceName 可能为空，
+        // 注意：内置 API 资源源的 detail.sourceId/sourceName 可能为空，
         // 此时回退到全局当前资源源 + 卡片正在展示的源名/图标，保证面板与卡片一致。
         val v = _video.value
         val a = _anime.value
@@ -1438,19 +1489,15 @@ class PlayerViewModel @Inject constructor(
         val srcIcon = (v?.iconUrl ?: a?.iconUrl ?: "").ifBlank {
             _currentSourceIcon.value.ifBlank { SourceHolder.getResourceSource(srcId)?.iconUrl.orEmpty() }
         }
-        val current = if (srcId.isNotBlank() && _channels.value.isNotEmpty()) {
-            SourceCandidate(
-                sourceId = srcId,
-                sourceName = srcName,
-                iconUrl = srcIcon,
-                channels = _channels.value,
-                channelNames = _channelNames.value,
-                detailUrl = sourceDetailUrl.ifBlank { detailUrl },
-                animeTitle = a?.title.orEmpty(),
-            )
-        } else {
-            null
-        }
+        val current = SourceCandidateProvider.currentCandidate(
+            sourceId = srcId,
+            sourceName = srcName,
+            iconUrl = srcIcon,
+            channels = _channels.value,
+            channelNames = _channelNames.value,
+            detailUrl = sourceDetailUrl.ifBlank { detailUrl },
+            animeTitle = a?.title.orEmpty(),
+        )
         viewModelScope.launch(Dispatchers.IO) {
             SourceCandidateProvider.buildFor(
                 title = title,
@@ -1494,7 +1541,7 @@ class PlayerViewModel @Inject constructor(
         _channelNames.value = candidate.channelNames
         _currentChannelIndex.value = line
         _episodes.value = targetEps
-        // 当前源展示同步更新（「数据源·更换」卡片与详情页选择保持一致）
+        // 当前源展示同步更新（「播放资源·更换」卡片与详情页选择保持一致）
         _currentSourceName.value = candidate.sourceName
         _currentSourceIcon.value = candidate.iconUrl
         _currentSourceId.value = candidate.sourceId
@@ -1505,7 +1552,7 @@ class PlayerViewModel @Inject constructor(
         if (SourceRuleRepository.getById(candidate.sourceId) != null) {
             loadVideoByRule(candidate.sourceId, corresp, targetEps.indexOf(corresp), line, resetAuto)
         } else {
-            // 非规则源（资源源兜底候选，如弹弹play）：按全局当前源模式解析
+            // 非规则源（内置 API 资源源兜底候选）：按全局当前源模式解析
             preferredRuleId = ""
             loadVideo(corresp, targetEps.indexOf(corresp), line, resetAuto)
         }
@@ -1550,6 +1597,17 @@ class PlayerViewModel @Inject constructor(
         retryChannel = channelIndex
         viewModelScope.launch {
             val tag = "PlayerVM"
+            // 切回已解析过的源 / 集：直接命中后台缓存起播，不再走一次 WebView 拦截
+            val cached = playUrlCache[cacheKey(episode.url, ruleId)]
+            if (cached != null && isValidPlayUrl(cached.url)) {
+                matchLog("loadVideoByRule 命中已解析直链 req=$requestId rule=$ruleId ep=${episode.name}", DebugLogLevel.INFO)
+                _error.value = null
+                clearSourceFindCountdown()
+                val resume = fetchResumePosition(episode.url)
+                commitVideo(episode, index, channelIndex, cached, resume)
+                prefetchRemaining(episode.url)
+                return@launch
+            }
             matchLog(
                 "SwitchTrace VM loadByRuleStart req=$requestId rule=$ruleId ep=${episode.name} " +
                     "idx=$index ch=$channelIndex episodeUrl=${episode.url.take(120)}",
@@ -1558,23 +1616,14 @@ class PlayerViewModel @Inject constructor(
             _error.value = null
 
             // ── 找源预算（同 loadVideo）：换源解析也须在 SOURCE_FIND_TIMEOUT_MS 内完成，超时即切下一个源。 ──
-            _sourceFinding.value = true
-            _sourceFindRemainingMs.value = SOURCE_FIND_TIMEOUT_MS.toInt()
-            val ticker = launch {
-                val start = System.currentTimeMillis()
-                while (isActive) {
-                    val left = (SOURCE_FIND_TIMEOUT_MS - (System.currentTimeMillis() - start)).coerceAtLeast(0).toInt()
-                    _sourceFindRemainingMs.value = left
-                    if (left <= 0) break
-                    delay(100)
+            beginSourceFindCountdown(requestId)
+            val res = try {
+                withTimeoutOrNull(SOURCE_FIND_TIMEOUT_MS) {
+                    animeRepository.getVideoDataByRule(ruleId, episode.url)
                 }
+            } finally {
+                endSourceFindCountdown(requestId)
             }
-            val res = withTimeoutOrNull(SOURCE_FIND_TIMEOUT_MS) {
-                animeRepository.getVideoDataByRule(ruleId, episode.url)
-            }
-            ticker.cancel()
-            _sourceFinding.value = false
-            _sourceFindRemainingMs.value = 0
             matchLog(
                 "SwitchTrace VM loadByRuleEnd req=$requestId rule=$ruleId ep=${episode.name} " +
                     "result=${when (res) { null -> "timeout"; is Result.Error -> "fail"; is Result.Success -> "ok" }}",

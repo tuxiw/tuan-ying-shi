@@ -59,6 +59,7 @@ import com.tuanyingshi.data.remote.backend.AnnouncementVO
 import com.tuanyingshi.data.remote.backend.BackendClient
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.DebugPrefs
+import com.tuanyingshi.util.OnlineAnnouncementSource
 
 /** 项目主页（Gitee 开放下载仓库）。点击 logo 跳转浏览器打开。 */
 private const val DEV_HOMEPAGE = "https://gitee.com/tuxiw/tuan-ying-shi"
@@ -71,8 +72,8 @@ private const val GITHUB_REPO = "https://github.com/tuxiw/tuan-ying-shi/"
 
 /**
  * 展示用版本号：BuildConfig.VERSION_NAME 仍保留 `-preview` 后缀（更新检查依赖它），
- * 预览版界面上改成「1.2.1 预览版」这种标签形式，不再露出英文后缀；
- * 正式版（如 1.1.2）则直接按版本号展示。
+ * 预览版界面上改成「1.2.0 预览版」这种标签形式，不再露出英文后缀；
+ * 正式版（如 1.3.0）则直接按版本号展示。
  */
 private fun displayVersion(raw: String): String {
     val preview = raw.contains("preview", ignoreCase = true)
@@ -205,7 +206,7 @@ fun AboutSettingsContent() {
             )
         }
 
-        // 后端公告（仅后端模式展示）
+        // 公告（后端模式取后端接口，官方模式取在线 announcement.json）
         Spacer(Modifier.height(28.dp))
         AnnouncementSection()
 
@@ -237,40 +238,49 @@ private data class ChangeLog(
 
 /**
  * 更新日志：仅当前版本一项（版本号随 BuildConfig.VERSION_NAME 自动同步）。
- * v1.2.2-preview 及更早版本的内容已合并到当前正式版并归档于 docs/更新日志.md。
+ * v1.2.6 及更早版本的内容已合并归档于 docs/更新日志.md。
  */
 private val changeLogs = listOf(
     ChangeLog(
         version = BuildConfig.VERSION_NAME,
         changes = listOf(
-            "播放器统一 Media3 ExoPlayer 内核与解码器设置（硬件 / 软件 / 混合模式与性能预设），界面新增横竖屏旋转、截图开关与「更多 → 播放工具」分区",
-            "详细超分设置：Anime4K 7 档模式、S/M/L 质量、线条增强与记忆超分（4K / 8K 视频自动禁用）；新增播放诊断与音频均衡器",
-            "外部字幕：支持 SRT / VTT / ASS / SSA（本地 / SAF / 网络）与内嵌字幕，可调节时间轴偏移与样式；自定义弹幕源支持 XML / ASS / SRT / JSON，弹幕时间戳可点击跳转",
-            "网络存储：支持 WebDAV / SMB / FTP 连接管理与本机流代理播放；网络存储及外部调用播放改用独立播放页",
-            "设置新增搜索与「设备信息」（本机采集 HDR、音视频解码能力与 Widevine 等级）；新手引导改为高亮蒙层，全站加载提示改为动画",
-            "新增观影报告（二维码分享，数据仅本机解析），修复配置恢复不生效、外部调用播放 Surface 时序与超分无效果等问题",
+            "设置页「数据源管理」更名为「播放资源管理」，从播放资源列表中移除弹弹play 聚合虚拟源，旧存档中已选中的弹弹play 自动回退默认配置；筛选页年份上限按当前年份次年动态生成，补齐 2027 年跨年新番",
+            "设置页新增「番剧信息管理」：按模块分别设置首页 / 排行榜 / 排期表 / 番剧详情 / 搜索 / 分类浏览的番剧信息来源；弹弹play 与播放资源彻底解耦，只提供番剧信息与弹幕，详情页仅给已有集数补标题、搜索与分类浏览归一化去重",
+            "番剧详情页按 Bangumi 风格改版为左图右信息结构并适配手机 / 平板：平板 1080dp 限宽 38 / 62 双栏、按可用高度一屏完整展示，加载骨架同步对齐",
+            "播放资源换源全面提速：播放设置新增「跳过需要验证的播放资源」（默认开启），命中验证页直接跳过；单源超时 20s → 12s、并发 6 → 8、缓存 TTL 提升，按匹配度选最优条目并优先命中已缓存直链",
+            "修复调试页能找到链接、播放页却无法播放：INTERCEPT 模式先预热播放页，解包返回 HTML 播放器壳的代理链接取出真实 m3u8，统一过盾与拦截 UA，找源超时放宽至 90s",
+            "修复筛选面板缺少「全部」项导致选中后无法取消筛选、弹弹play 主数据模式下选集播放失败、播放页找源倒计时反复跳动；移除平板侧栏与首页分类标签的点击 / 选中底色",
+            "离线播放页新增弹幕匹配选择，并修复「下一集」与播完自动连播无效（接入自动连播、循环模式与选集，切集前保存进度）",
+            "强制更新（isForceUpdate = true）升级为阻断式：禁用返回键与外部点击关闭、隐藏「稍后再说」，弹窗内跟进下载进度与安装；调试页新增「测试更新弹窗（强制）」与「权限获取情况」卡片",
+            "接入官方在线公告清单：启动时按展示期筛选并弹窗、关于页同步展示；展示期内有在线公告时不再弹出默认欢迎公告，调试页可预览在线公告弹窗",
+            "修复默认主题色与主题设置选中项不一致（魅紫），新手引导、默认欢迎公告、排行榜分类切换与平板侧栏选中色统一跟随主题",
         ),
     ),
 )
 
 /**
- * 后端公告列表（仅后端模式展示）：拉取 `GET /ops/announcement/list`。
- * 加载中或接口不可用时静默不展示，避免影响关于页其它内容。
+ * 公告列表：后端模式拉取 `GET /ops/announcement/list`，官方模式拉取在线
+ * `v1/announcement.json`（同样按启用与展示期过滤）。加载中或接口不可用时静默不展示，
+ * 避免影响关于页其它内容。
  */
 @Composable
 private fun AnnouncementSection() {
     val backendMode by BackendPrefs.enabled.collectAsStateWithLifecycle()
-    if (!backendMode) return
 
     var items by remember { mutableStateOf<List<AnnouncementVO>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(backendMode) {
-        runCatching { BackendClient.api.announcements() }
-            .onSuccess { resp ->
-                if (resp.ok) items = resp.data.orEmpty() else error = resp.message ?: "公告加载失败"
-            }
-            .onFailure { error = it.message }
+        if (backendMode) {
+            runCatching { BackendClient.api.announcements() }
+                .onSuccess { resp ->
+                    if (resp.ok) items = resp.data.orEmpty() else error = resp.message ?: "公告加载失败"
+                }
+                .onFailure { error = it.message }
+        } else {
+            // 在线清单拉取失败时按「暂无公告」处理，不展示错误干扰关于页
+            items = runCatching { OnlineAnnouncementSource.fetchAll() }.getOrDefault(emptyList())
+        }
     }
 
     // 还在加载：先不占位，避免关于页出现空卡片

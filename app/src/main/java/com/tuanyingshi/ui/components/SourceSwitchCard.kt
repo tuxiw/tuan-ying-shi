@@ -19,16 +19,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * 数据源快捷卡片（详情页 / 播放页共用，参考第三方播放器样式）：
- * 左侧显示当前数据源图标与名称，右侧「更换」胶囊按钮；点击打开数据源选择面板。
+ * 播放资源快捷卡片（详情页 / 播放页共用，参考第三方播放器样式）：
+ * 左侧显示当前播放资源图标与名称，右侧「更换」胶囊按钮；点击打开播放资源选择面板。
  *
- * [sourceName] / [iconUrl] 必须传「当前生效」的数据源——换源后随之更新，
- * 保证播放页与详情页的选择一致。
+ * [sourceName] / [iconUrl] 必须传「当前生效」的播放资源（不含弹弹play——弹弹play 只属于
+ * 番剧信息管理里的信息来源）——换源后随之更新，保证播放页与详情页的选择一致。
  */
 @Composable
 fun SourceSwitchCard(
@@ -40,7 +41,11 @@ fun SourceSwitchCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "更换播放资源",
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
@@ -52,7 +57,7 @@ fun SourceSwitchCard(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "数据源",
+                    "播放资源",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

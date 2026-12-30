@@ -71,6 +71,7 @@ class UpdateDownloadService : android.app.Service() {
         }
         when (intent.action) {
             ACTION_CANCEL -> {
+                UpdateDownloader.setDownloadState(UpdateDownloadState())
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -84,6 +85,7 @@ class UpdateDownloadService : android.app.Service() {
         val fileName = intent.getStringExtra(EXTRA_FILE_NAME) ?: "tuanyingshi_update.apk"
         val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: "gitee"
         val version = intent.getStringExtra(EXTRA_VERSION) ?: ""
+        val force = intent.getBooleanExtra(EXTRA_FORCE, false)
 
         // 记录原始 extras，供失败时「重试」重建 Intent
         launchExtras = Intent(this, UpdateDownloadService::class.java).apply {
@@ -91,18 +93,28 @@ class UpdateDownloadService : android.app.Service() {
             putExtra(EXTRA_FILE_NAME, fileName)
             putExtra(EXTRA_CHANNEL, channel)
             putExtra(EXTRA_VERSION, version)
+            putExtra(EXTRA_FORCE, force)
         }
 
         // 必须在启动后 5s 内进入前台，否则系统会 ANR / 杀掉服务
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            buildDownloading(version, channel, 0, false),
+            buildDownloading(version, channel, 0, false, force),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else {
                 0
             },
+        )
+
+        UpdateDownloader.setDownloadState(
+            UpdateDownloadState(
+                stage = UpdateDownloadStage.DOWNLOADING,
+                percent = -1,
+                version = version,
+                fileName = fileName,
+            ),
         )
 
         scope.launch {
@@ -112,13 +124,13 @@ class UpdateDownloadService : android.app.Service() {
                     this@UpdateDownloadService,
                     url,
                     fileName,
-                ) { pct -> publishProgress(version, channel, pct) }
+                ) { pct -> publishProgress(version, channel, fileName, pct, force) }
             } catch (_: Throwable) {
                 file = null
             }
 
             if (file == null) {
-                showFailed(version, channel)
+                showFailed(version, channel, fileName)
                 stopSelf()
             } else {
                 showCompleted(file, version, channel)
@@ -151,8 +163,8 @@ class UpdateDownloadService : android.app.Service() {
         }
     }
 
-    /** 下载进度回调：带限流地刷新「下载中」通知。 */
-    private fun publishProgress(version: String, channel: String, pct: Int) {
+    /** 下载进度回调：带限流地刷新「下载中」通知，并同步状态给阻断弹窗。 */
+    private fun publishProgress(version: String, channel: String, fileName: String, pct: Int, force: Boolean) {
         val now = System.currentTimeMillis()
         val known = pct >= 0
         val changed = pct != lastPct
@@ -165,9 +177,17 @@ class UpdateDownloadService : android.app.Service() {
         if (pct == 100 || pct == 0 || !known) {
             lastUpdate = now
         }
+        UpdateDownloader.setDownloadState(
+            UpdateDownloadState(
+                stage = UpdateDownloadStage.DOWNLOADING,
+                percent = pct,
+                version = version,
+                fileName = fileName,
+            ),
+        )
         notificationManager.notify(
             NOTIF_ID,
-            buildDownloading(version, channel, pct, !known),
+            buildDownloading(version, channel, pct, !known, force),
         )
     }
 
@@ -176,6 +196,7 @@ class UpdateDownloadService : android.app.Service() {
         channel: String,
         pct: Int,
         indeterminate: Boolean,
+        force: Boolean,
     ): Notification {
         val title = "正在下载更新"
         val text = if (indeterminate) {
@@ -190,7 +211,8 @@ class UpdateDownloadService : android.app.Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent())
-            .addAction(0, "取消", cancelIntent())
+            // 强制更新不允许从通知栏取消下载，只能完成升级
+            .apply { if (!force) addAction(0, "取消", cancelIntent()) }
 
         if (indeterminate) {
             builder.setProgress(0, 0, true)
@@ -201,6 +223,14 @@ class UpdateDownloadService : android.app.Service() {
     }
 
     private fun showCompleted(file: File, version: String, channel: String) {
+        UpdateDownloader.setDownloadState(
+            UpdateDownloadState(
+                stage = UpdateDownloadStage.COMPLETED,
+                percent = 100,
+                version = version,
+                fileName = file.name,
+            ),
+        )
         val title = "更新下载完成"
         val text = "团影视 $version · 点击安装"
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -219,7 +249,15 @@ class UpdateDownloadService : android.app.Service() {
         UpdateDownloader.cleanupOldApks(this, file.name)
     }
 
-    private fun showFailed(version: String, channel: String) {
+    private fun showFailed(version: String, channel: String, fileName: String) {
+        UpdateDownloader.setDownloadState(
+            UpdateDownloadState(
+                stage = UpdateDownloadStage.FAILED,
+                percent = -1,
+                version = version,
+                fileName = fileName,
+            ),
+        )
         val title = "更新下载失败"
         val text = "团影视 $version · 点击重试（来自 $channel）"
         // 复用启动 Intent 作为「重试」入口
@@ -280,6 +318,7 @@ class UpdateDownloadService : android.app.Service() {
                 // 移除进行中的通知，并停止服务（onDestroy 会取消协程）
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(NOTIF_ID)
+                UpdateDownloader.setDownloadState(UpdateDownloadState())
                 context.stopService(Intent(context, UpdateDownloadService::class.java))
             }
         }
@@ -293,6 +332,7 @@ class UpdateDownloadService : android.app.Service() {
         const val EXTRA_FILE_NAME = "extra_file_name"
         const val EXTRA_CHANNEL = "extra_channel"
         const val EXTRA_VERSION = "extra_version"
+        const val EXTRA_FORCE = "extra_force"
 
         const val ACTION_CANCEL = "com.tuanyingshi.action.UPDATE_CANCEL"
 

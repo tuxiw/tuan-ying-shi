@@ -146,7 +146,7 @@ fun GeneralSettingsContent(
         checked = exitConfirm,
         onCheckedChange = { ContentPrefs.setExitConfirm(it) },
     )
-    // 设置页返回策略：默认关闭——从二级页面（数据源管理 / 规则编辑器等）返回后
+    // 设置页返回策略：默认关闭——从二级页面（播放资源管理 / 番剧信息管理 / 规则编辑器等）返回后
     // 保持之前选中的设置分区；开启后每次都回到默认「通用」分区
     SwitchRow(
         icon = Icons.Filled.Restore,

@@ -71,16 +71,15 @@ class TuanyingApp : Application(), ImageLoaderFactory {
         // 启动后若开启 WebDAV 同步且勾选「启动时自动同步」，则执行一次双向同步
         WebDavSync.runDue(this)
 
-        // 启动后若开启「自动检查更新」，则静默检查一次（仅在发现新版本时才弹窗）。
-        // 后端推送开关只约束「官方通道 + 后端模式」下后端下发的版本更新；
-        // GitHub 通道与后端无关，不受该开关影响。
+        // 启动后静默检查更新（仅在发现新版本时才弹窗）。
+        // 普通更新遵循「自动检查更新」与后端推送开关；强制更新（isForceUpdate=true）
+        // 不受这些开关 / 更新源影响，始终检查并弹出不可跳过的阻断式弹窗。
         appScope.launch {
             val source = UpdatePrefs.getSource()
             val backendPushBlocks = source == com.tuanyingshi.util.UpdateSource.OFFICIAL &&
                 BackendPrefs.isBackendMode() && !BackendPushPrefs.isUpdatePushEnabled()
-            if (UpdatePrefs.isAutoCheckEnabled() && !backendPushBlocks) {
-                UpdateChecker.check(manual = false)
-            }
+            val forceOnly = !UpdatePrefs.isAutoCheckEnabled() || backendPushBlocks
+            UpdateChecker.check(manual = false, forceOnly = forceOnly)
         }
 
         // 启动心跳：上报设备型号 / 系统版本 / App 版本，供后台「用户分析 - 登录设备」展示。

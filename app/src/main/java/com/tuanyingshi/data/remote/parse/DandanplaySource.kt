@@ -11,6 +11,8 @@ import com.tuanyingshi.data.remote.dandanplay.DanmakuItem
 import com.tuanyingshi.domain.model.AnimeStatus
 import com.tuanyingshi.domain.model.AnimeType
 import com.tuanyingshi.domain.model.Region
+import com.tuanyingshi.util.BackendPrefs
+import com.tuanyingshi.util.SourceHolder
 import com.tuanyingshi.util.dandanplay.DandanplayConfig
 import com.tuanyingshi.util.log
 import com.tuanyingshi.util.source_rule.RuleExecutor
@@ -20,11 +22,12 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * 「外部资源」混合源（弹弹play 开放弹幕网络 API v2）。
+ * 弹弹play 番剧信息 / 弹幕源（弹弹play 开放弹幕网络 API v2）。
  *
- * 设计（与用户决策一致）：**找番 + 弹幕 + 元数据 + 排行 + 新番全部走弹弹play**；
- * **视频播放仍用现有 CSS 规则源**——弹弹play 开放 API 不提供视频直链，因此播放时按
- * 「番名 + 集名」在 CSS 规则源里匹配出可播链接（复用 [RuleExecutor]）。
+ * 弹弹play 不再作为播放资源出现，而是由「番剧信息管理」按模块启用：
+ * **找番 + 弹幕 + 元数据 + 排行 + 新番**可由弹弹play 提供 / 扩充；
+ * **视频播放仍用播放资源（含 CSS 规则源）**——弹弹play 开放 API 不提供视频直链，
+ * 因此播放时按「番名 + 集名」在规则源里匹配出可播链接（复用 [RuleExecutor]）。
  *
  * 集 URL 约定：`dandanplay://{bangumiId}/{episodeId}/{encode(番名)}/{encode(集名)}`
  * ——既承载弹幕所需 episodeId，也承载 CSS 视频匹配所需的番名/集名。
@@ -32,7 +35,7 @@ import java.net.URLEncoder
 object DandanplaySource : AnimeSource {
 
     private const val TAG = "DandanplaySource"
-    private const val SCHEME = "dandanplay://"
+    const val SCHEME = "dandanplay://"
 
     // 外部资源无独立域名：baseUrl 始终用弹弹play 配置地址，拒绝被聚合空域名覆盖。
     override val DEFAULT_DOMAIN: String
@@ -85,12 +88,12 @@ object DandanplaySource : AnimeSource {
 
     override suspend fun getWeekData(): Map<Int, List<AnimeBean>> {
         // 弹弹play 无「按星期排期」接口；此处用新番列表按 bangumiId 稳定散列到周一~周日，
-        // 仅作占位，让周表页有内容。后续可改为逐番拉 airDate 精确分桶。
+        // 仅作占位，让周表页有内容。key 0..6 与 Cycanime/Silisili/Girigiri 及排期表页一致。
         val shin = runCatching { DandanplayApi.getShin() }.getOrDefault(emptyList())
         if (shin.isEmpty()) return emptyMap()
         val map = mutableMapOf<Int, MutableList<AnimeBean>>()
         shin.forEach { s ->
-            val day = (((s.bangumiId.toLongOrNull() ?: 0) % 7) + 1).toInt().coerceIn(1, 7)
+            val day = ((s.bangumiId.toLongOrNull() ?: 0) % 7).toInt().coerceIn(0, 6)
             map.getOrPut(day) { mutableListOf() }.add(s.toAnimeBean() ?: return@forEach)
         }
         "getWeekData: ${shin.size} 部 -> ${map.size} 天有内容".log(TAG)
@@ -145,15 +148,44 @@ object DandanplaySource : AnimeSource {
         val bangumiId = detailUrl.substringAfterLast("/").toLongOrNull()
         if (bangumiId == null || bangumiId == 0L) {
             "getAnimeDetail: 无效 url='$detailUrl'".log(TAG)
-            return AnimeDetailBean(title = "", imgUrl = "", desc = "", relatedAnimes = emptyList())
+            return emptyDetail()
         }
         val d = runCatching { DandanplayApi.getBangumi(bangumiId.toString()) }.getOrNull()
             ?: run {
                 "getAnimeDetail($bangumiId): detail null".log(TAG)
-                return AnimeDetailBean(title = "", imgUrl = "", desc = "", relatedAnimes = emptyList())
+                return emptyDetail()
             }
+        return buildDetail(d)
+    }
+
+    /** 弹弹play 详情地址（搜索结果 url 形如 `bangumi/{id}`）。 */
+    fun isBangumiUrl(url: String): Boolean =
+        url.startsWith("bangumi/") || url.startsWith(SCHEME)
+
+    /**
+     * 按番名反查弹弹play 详情（含选集 episodeId），供「番剧信息管理」把弹弹play
+     * 作为播放资源详情的扩充 / 主数据时使用。匹配不到返回 null。
+     */
+    suspend fun detailByTitle(title: String): AnimeDetailBean? {
+        if (title.isBlank()) return null
+        val animes = runCatching { DandanplayApi.searchAnime(title.trim()) }.getOrDefault(emptyList())
+        if (animes.isEmpty()) return null
+        val top = animes.first()
+        val chosen = if (RuleExecutor.matchRate(top.animeTitle, title) >= 45) {
+            top
+        } else {
+            animes.maxByOrNull { RuleExecutor.matchRate(it.animeTitle, title) } ?: top
+        }
+        if (RuleExecutor.matchRate(chosen.animeTitle, title) < 30) return null
+        val d = runCatching { DandanplayApi.getBangumi(chosen.bangumiId) }.getOrNull() ?: return null
+        return buildDetail(d)
+    }
+
+    private fun emptyDetail() = AnimeDetailBean(title = "", imgUrl = "", desc = "", relatedAnimes = emptyList())
+
+    private fun buildDetail(d: DandanplayApi.BangumiDetail): AnimeDetailBean {
         val eps = d.episodeList
-        "getAnimeDetail('${d.animeTitle}'): episodes=${eps.size}".log(TAG)
+        "buildDetail('${d.animeTitle}'): episodes=${eps.size}".log(TAG)
         val episodes = eps.map { ep ->
             EpisodeBean(
                 name = ep.episodeTitle.ifBlank { "第${ep.episodeId}话" },
@@ -181,19 +213,24 @@ object DandanplaySource : AnimeSource {
         )
     }
 
-    // ───────────────────────── 播放：视频仍走 CSS 规则源 ─────────────────────────
+    // ───────────────────────── 播放：视频仍走播放资源 ─────────────────────────
 
     override suspend fun getVideoData(episodeUrl: String): VideoBean {
         val ref = decodeEpisode(episodeUrl) ?: return VideoBean(videoUrl = "", headers = emptyMap())
-        return resolveVideoFromCss(ref.animeTitle, ref.episodeTitle)
+        return resolveVideoFromPlayer(ref.animeTitle, ref.episodeTitle)
     }
 
     /**
-     * 按「番名 + 集名」在全部 CSS 规则源里匹配可播链接（弹弹play 无视频直链，借现有 CSS 源）。
-     * 对齐 RuleAggregateAnimeSource：跨源按标题相似度 + tier 排序，逐个下钻详情匹配集名。
+     * 按「番名 + 集名」借播放资源解析可播链接（弹弹play 无视频直链）。
+     * 顺序：当前播放资源（内置 API 源 / 单条规则源）→ 全部可用 CSS 规则源兜底；
+     * 跨源按标题相似度 + tier 排序，集名匹配失败时按集数序号兜底。
      */
-    private suspend fun resolveVideoFromCss(animeTitle: String, episodeTitle: String): VideoBean {
+    private suspend fun resolveVideoFromPlayer(animeTitle: String, episodeTitle: String): VideoBean {
         if (animeTitle.isBlank()) return VideoBean(videoUrl = "", headers = emptyMap())
+        // 1) 当前播放资源优先：弹弹play 作为主数据 / 扩充数据时，优先借用用户选中的播放资源
+        runCatching { resolveVideoFromCurrentSource(animeTitle, episodeTitle) }.getOrNull()
+            ?.takeIf { it.videoUrl.isNotBlank() }?.let { return it }
+        // 2) 全部 CSS 规则源兜底
         val rules = SourceRuleRepository.getVisible().filter { RuleExecutor.supportsCurrentPlayer(it) }
         if (rules.isEmpty()) return VideoBean(videoUrl = "", headers = emptyMap())
 
@@ -212,11 +249,7 @@ object DandanplaySource : AnimeSource {
         for ((rule, entry) in ranked) {
             val detail = runCatching { RuleExecutor.getAnimeDetail(rule, entry.url) }.getOrNull() ?: continue
             if (detail.title.isBlank() || detail.episodes.isEmpty()) continue
-            val ep = detail.episodes.firstOrNull { RuleExecutor.matchRate(it.name, episodeTitle) >= 70 }
-                ?: detail.episodes.firstOrNull {
-                    it.name.contains(episodeTitle, ignoreCase = true) || episodeTitle.contains(it.name, ignoreCase = true)
-                }
-                ?: continue
+            val ep = matchVideoEpisode(detail.episodes, episodeTitle) ?: continue
             val m = RuleExecutor.matchVideoDetailed(rule, ep.url)
             if (m.url.isNotBlank()) {
                 return VideoBean(
@@ -230,6 +263,41 @@ object DandanplaySource : AnimeSource {
         }
         return VideoBean(videoUrl = "", headers = emptyMap())
     }
+
+    /** 借当前播放资源（内置 API 源或单条规则源）按「番名 + 集名」解析直链。 */
+    private suspend fun resolveVideoFromCurrentSource(animeTitle: String, episodeTitle: String): VideoBean? {
+        if (BackendPrefs.isBackendMode()) return null
+        val player = SourceHolder.currentSource
+        val hits = runCatching { player.getSearchData(animeTitle, 1) }.getOrDefault(emptyList())
+            .filter { it.title.isNotBlank() && RuleExecutor.matchRate(it.title, animeTitle) >= 45 }
+            .take(3)
+        for (hit in hits) {
+            val detail = runCatching { player.getAnimeDetail(hit.url) }.getOrNull() ?: continue
+            val eps = detail.episodes.ifEmpty { detail.channels.values.flatten() }
+            val ep = matchVideoEpisode(eps, episodeTitle) ?: continue
+            val video = runCatching { player.getVideoData(ep.url) }.getOrNull() ?: continue
+            if (video.videoUrl.isNotBlank()) {
+                val rs = SourceHolder.getResourceSource(SourceHolder.currentSourceId)
+                return video.copy(
+                    sourceId = video.sourceId.ifBlank { SourceHolder.currentSourceId },
+                    sourceName = video.sourceName.ifBlank { rs?.name.orEmpty() },
+                    iconUrl = video.iconUrl.ifBlank { rs?.iconUrl.orEmpty() },
+                )
+            }
+        }
+        return null
+    }
+
+    /** 集名匹配：相似度 → 包含关系 → 集数序号（第1话 / 第01话 等命名差异兜底）。 */
+    private fun matchVideoEpisode(eps: List<EpisodeBean>, episodeTitle: String): EpisodeBean? =
+        eps.firstOrNull { RuleExecutor.matchRate(it.name, episodeTitle) >= 70 }
+            ?: eps.firstOrNull {
+                it.name.contains(episodeTitle, ignoreCase = true) ||
+                    episodeTitle.contains(it.name, ignoreCase = true)
+            }
+            ?: extractEpisodeNumber(episodeTitle)?.let { n ->
+                eps.firstOrNull { extractEpisodeNumber(it.name) == n }
+            }
 
     // ───────────────────────── 弹幕 ─────────────────────────
 

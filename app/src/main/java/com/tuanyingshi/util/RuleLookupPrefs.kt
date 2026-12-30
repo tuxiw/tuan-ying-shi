@@ -31,12 +31,12 @@ object RuleLookupPrefs {
 
     /**
      * 自动触发的候选源构建是否允许扫描规则源。
-     * 口径与「数据源管理」页一致：API 资源 = 非 Rule 类型 或 弹弹play 聚合虚拟源。
+     * 口径与「播放资源管理」页一致：API 资源 = 非 Rule 类型。
      */
     fun allowAutoRuleLookup(): Boolean {
         if (_enabled.value) return true
         val current = SourceHolder.getResourceSource(SourceHolder.currentSourceId)
-        val isApiSource = current?.let { it.type != SourceMode.Rule || it.aggregateCss }
+        val isApiSource = current?.let { it.type != SourceMode.Rule }
             ?: (SourceHolder.currentSourceMode != SourceMode.Rule)
         return !isApiSource
     }

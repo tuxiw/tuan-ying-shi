@@ -16,6 +16,9 @@ import com.tuanyingshi.data.remote.parse.DandanplaySource
 import com.tuanyingshi.data.remote.parse.RuleBasedAnimeSource
 import com.tuanyingshi.util.DownloadNotifier
 import com.tuanyingshi.util.DownloadPrefs
+import com.tuanyingshi.util.LocalScanPrefs
+import com.tuanyingshi.util.LocalVideoScanResult
+import com.tuanyingshi.util.LocalVideoScanner
 import com.tuanyingshi.util.source_rule.SourceRuleRepository
 import com.tuanyingshi.util.Result
 import com.tuanyingshi.util.Resource
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -61,6 +65,14 @@ data class MigrateResult(
 ) {
     val total: Int get() = moved + already + failed
 }
+
+/** 扫描导入结果：导入只写入下载索引，不复制/移动/删除用户原文件。 */
+data class LocalImportResult(
+    val importedCount: Int = 0,
+    val groupCount: Int = 0,
+    val firstDetailUrl: String? = null,
+    val needsPermission: Boolean = false,
+)
 
 data class DownloadGroupUi(
     val detailUrl: String,
@@ -162,39 +174,48 @@ class DownloadManager @Inject constructor(
             .forEach { retry(it) }
     }
 
-    /** 删除一条下载（同时删除磁盘文件与数据库记录）。 */
+    /** 删除一条下载（同时删除磁盘文件与数据库记录；扫描导入项只删记录，保留用户原文件）。 */
     fun remove(item: DownloadItemUi) {
-        val file = resolvePlayFile(context, item)
-        if (file?.exists() == true) file.delete()
+        if (!isLocalScanUrl(item.episodeUrl)) {
+            val file = resolvePlayFile(context, item)
+            if (file?.exists() == true) file.delete()
+        }
         scope.launch { runCatching { downloadRepository.delete(item.episodeUrl) } }
         _items.update { it.filter { i -> i.episodeUrl != item.episodeUrl } }
         speedSamples.remove(item.episodeUrl)
         _totalSpeedBps.value = speedSamples.values.sum()
         syncGroups()
+        if (isLocalScanUrl(item.episodeUrl)) dismissCurrentLocalScan()
     }
 
-    /** 删除整个番剧组（所有集 + 文件 + 数据库记录）。 */
+    /** 删除整个番剧组（所有集 + 文件 + 数据库记录；扫描导入组只删记录，保留用户原文件）。 */
     fun removeGroup(detailUrl: String) {
-        _items.value.filter { it.detailUrl == detailUrl }.forEach { item ->
-            val file = resolvePlayFile(context, item)
-            if (file?.exists() == true) file.delete()
+        if (!isLocalScanUrl(detailUrl)) {
+            _items.value.filter { it.detailUrl == detailUrl }.forEach { item ->
+                val file = resolvePlayFile(context, item)
+                if (file?.exists() == true) file.delete()
+            }
         }
         scope.launch { runCatching { downloadRepository.deleteByDetailUrl(detailUrl) } }
         _items.update { it.filter { i -> i.detailUrl != detailUrl } }
         syncGroups()
+        if (isLocalScanUrl(detailUrl)) dismissCurrentLocalScan()
     }
 
-    /** 清空已完成的下载（文件 + 记录）。 */
+    /** 清空已完成的下载（文件 + 记录；扫描导入项只删记录，保留用户原文件）。 */
     fun clearFinished() {
         _items.value
             .filter { it.status == DownloadState.DONE || it.status == DownloadState.FAILED }
             .forEach { item ->
-                val file = resolvePlayFile(context, item)
-                if (file?.exists() == true) file.delete()
+                if (!isLocalScanUrl(item.episodeUrl)) {
+                    val file = resolvePlayFile(context, item)
+                    if (file?.exists() == true) file.delete()
+                }
                 scope.launch { runCatching { downloadRepository.delete(item.episodeUrl) } }
             }
         _items.update { it.filter { i -> i.status != DownloadState.DONE && i.status != DownloadState.FAILED } }
         syncGroups()
+        dismissCurrentLocalScan()
     }
 
     /**
@@ -204,6 +225,8 @@ class DownloadManager @Inject constructor(
     fun resolvePlayFile(context: Context, item: DownloadItemUi): File? {
         val exact = File(item.savePath, item.saveName)
         if (exact.exists() && exact.length() > 0) return exact
+        // 扫描导入项必须精确匹配原路径，避免文件被删后误播根目录下的同名文件
+        if (isLocalScanUrl(item.episodeUrl)) return null
         val fallback = File(resolveDownloadDir(context), item.saveName)
         if (fallback.exists() && fallback.length() > 0) return fallback
         return null
@@ -223,7 +246,10 @@ class DownloadManager @Inject constructor(
         var moved = 0
         var already = 0
         var failed = 0
-        val done = _items.value.filter { it.status == DownloadState.DONE }
+        // 扫描导入的文件属于用户放在下载目录里的原始资源，不参与迁移
+        val done = _items.value.filter {
+            it.status == DownloadState.DONE && !isLocalScanUrl(it.episodeUrl)
+        }
         if (done.isEmpty() || !targetDir.exists()) return MigrateResult()
         for (item in done) {
             // 用容错解析定位源文件：可能位于记录的 savePath，或此前的回退目录
@@ -260,6 +286,62 @@ class DownloadManager @Inject constructor(
         // 重新收敛内存列表：savePath 用数据库最新值，保证 UI / 播放定位即时生效
         reconcileFromDb()
         return MigrateResult(moved, already, failed)
+    }
+
+    /**
+     * 检测下载位置中尚未纳入「我的下载」的番剧视频（含子目录，如 Download/MP4）。
+     * 纯只读扫描：不会移动、复制或删除任何用户文件。
+     */
+    suspend fun checkLocalVideos(): LocalVideoScanResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val knownPaths = buildSet<String> {
+                downloadRepository.getAll().forEach { add(File(it.savePath, it.saveName).absolutePath) }
+                _items.value.forEach { add(File(it.savePath, it.saveName).absolutePath) }
+            }
+            LocalVideoScanner.scanDownloadDir(context, knownPaths)
+        }.getOrDefault(LocalVideoScanResult())
+    }
+
+    /** 用户主动移除扫描导入项后，忽略当前这批文件的重复提示（新增文件时仍会再提示）。 */
+    private fun dismissCurrentLocalScan() {
+        scope.launch {
+            runCatching {
+                val scan = checkLocalVideos()
+                if (!scan.isEmpty) LocalScanPrefs.markDismissed(scan.fingerprint)
+            }
+        }
+    }
+
+    /**
+     * 把扫描到的番剧视频导入「我的下载」索引，以 DONE 状态展示并可本地播放/按番剧分集切换。
+     * 导入项使用 [LOCAL_SCAN_PREFIX] 标识：删除/清空/迁移时只移除索引，不动用户原文件。
+     */
+    suspend fun importLocalVideos(): LocalImportResult = withContext(Dispatchers.IO) {
+        val scan = checkLocalVideos()
+        if (scan.needsPermission) return@withContext LocalImportResult(needsPermission = true)
+        if (scan.isEmpty) return@withContext LocalImportResult()
+
+        val rows = scan.videos.map { video ->
+            DownloadItemUi(
+                detailUrl = "$LOCAL_SCAN_PREFIX${video.animeTitle}",
+                episodeUrl = "$LOCAL_SCAN_PREFIX${video.absolutePath}",
+                animeTitle = video.animeTitle,
+                animeImg = "",
+                episodeName = video.episodeName,
+                savePath = video.parentDir,
+                saveName = video.fileName,
+                status = DownloadState.DONE,
+                progress = 100,
+            )
+        }
+        rows.forEach { runCatching { downloadRepository.upsert(it.toEntity(STATUS_DONE)) } }
+        LocalScanPrefs.clearDismissed()
+        reconcileFromDb()
+        LocalImportResult(
+            importedCount = rows.size,
+            groupCount = rows.map { it.detailUrl }.distinct().size,
+            firstDetailUrl = rows.firstOrNull()?.detailUrl,
+        )
     }
 
     // ── 内部实现 ──────────────────────────────────────────────────────────────
@@ -312,7 +394,7 @@ class DownloadManager @Inject constructor(
 
         // 非 API（CSS/外部资源）源：必须「钉死」到具体的规则源解析，否则走聚合源会对全部
         // 规则源并发重匹配，且失败时静默返回空直链，导致下载任务拿到空 URL 一直卡在「排队/下载中」。
-        // 弹弹play（API 聚合源）与内置 API 源不钉死，走默认 getVideoData。
+        // 内置 API 源与 dandanplay:// 选集（番剧信息来自弹弹play、视频借播放资源）不钉死，走默认 getVideoData。
         val pinnedRuleId = computePinnedRuleId()
         val res = if (pinnedRuleId != null) {
             animeRepository.getVideoDataByRule(pinnedRuleId, episodeUrl)
@@ -461,12 +543,10 @@ class DownloadManager @Inject constructor(
      * 计算当前下载应「钉死」的规则源 id（对齐 PlayerViewModel.loadVideo 的同源切集优化）：
      * - 当前选中的是具体某条 CSS 规则源（资源源 id 形如 `rule_<id>`）→ 返回其 ruleId，
      *   走 [AnimeRepository.getVideoDataByRule] 单源解析，避免聚合源对全部规则并发重匹配、且静默返回空直链；
-     * - 当前是弹弹play（API 聚合源，id = [SourceHolder.EXTERNAL_CSS_SOURCE_ID]）或内置 API 源 → 返回 null，
-     *   走默认 [AnimeRepository.getVideoData]（聚合/内置解析器）。
+     * - 当前是内置 API 源 → 返回 null，走默认 [AnimeRepository.getVideoData]（内置解析器）。
      */
     private fun computePinnedRuleId(): String? {
         val id = SourceHolder.currentSourceId
-        if (id == SourceHolder.EXTERNAL_CSS_SOURCE_ID) return null
         val ruleId = id.removePrefix("rule_")
         if (ruleId == id) return null // 非规则源（内置 API 源），不钉死
         return ruleId.takeIf { SourceRuleRepository.getById(it) != null }
@@ -511,7 +591,7 @@ class DownloadManager @Inject constructor(
      */
     private val enrichingCovers = mutableSetOf<String>()
     private fun enrichCoverIfNeeded(detailUrl: String) {
-        if (detailUrl.isBlank()) return
+        if (detailUrl.isBlank() || isLocalScanUrl(detailUrl)) return
         if (!_items.value.any { it.detailUrl == detailUrl && it.animeImg.isBlank() }) return
         if (!enrichingCovers.add(detailUrl)) return
         scope.launch {
@@ -531,23 +611,17 @@ class DownloadManager @Inject constructor(
         const val STATUS_DONE = 2
         const val STATUS_FAILED = 3
 
+        /** 扫描导入的本地视频索引前缀（detailUrl = 前缀 + 番名，episodeUrl = 前缀 + 文件绝对路径）。 */
+        const val LOCAL_SCAN_PREFIX = "local_scan://"
+
+        fun isLocalScanUrl(url: String): Boolean = url.startsWith(LOCAL_SCAN_PREFIX)
+
         /** 去掉文件名里的非法字符，并限制长度。 */
         fun makeSafeFileName(name: String): String =
             name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80).ifBlank { "download" }
 
         /** 从集名解析集号：第03话 / EP03 / 第3集 / 3 → 3；解析不到返回 null。 */
-        fun parseEpisodeNumber(name: String): Int? {
-            val patterns = listOf(
-                Regex("第\\s*(\\d{1,4})\\s*[集话話期]"),
-                Regex("(?i)EP\\s*(\\d{1,4})"),
-                Regex("(\\d{1,4})\\s*[集话話期]"),
-                Regex("^\\s*(\\d{1,4})\\s*$"),
-            )
-            for (re in patterns) {
-                re.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-            }
-            return null
-        }
+        fun parseEpisodeNumber(name: String): Int? = LocalVideoScanner.parseEpisodeNumber(name)
 
         /** 下载速度格式化：≥1MB/s 显示 MB/s，否则 KB/s。 */
         fun formatSpeed(bps: Long): String = when {

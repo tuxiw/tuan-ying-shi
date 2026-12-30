@@ -16,3 +16,10 @@ val OnDark = Color(0xFFEDEDF2)
 
 // 品牌强调色：参考图风格的樱粉（用于 Tab 下划线、"推荐"心形等高亮元素）
 val TuanyingPink = Color(0xFFFF4D6D)
+
+/**
+ * 默认品牌强调色（魅紫）：主题设置调色板与全局配色共用同一默认色，
+ * 避免「设置里选中魅紫、实际界面却是樱粉」的不一致。
+ */
+const val DEFAULT_ACCENT_HEX = "#FF9D7CE0"
+val DefaultAccent = Color(0xFF9D7CE0)

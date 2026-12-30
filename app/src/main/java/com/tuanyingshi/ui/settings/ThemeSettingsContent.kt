@@ -43,8 +43,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tuanyingshi.ui.theme.DEFAULT_ACCENT_HEX
+import com.tuanyingshi.ui.theme.DefaultAccent
 import com.tuanyingshi.ui.theme.Hsv
-import com.tuanyingshi.ui.theme.TuanyingPink
 import com.tuanyingshi.ui.theme.colorToHsv
 import com.tuanyingshi.ui.theme.luminance
 import com.tuanyingshi.ui.theme.hsvToColor
@@ -67,7 +68,7 @@ private val PRESET_ACCENTS = listOf(
     "#FFD4C04A", // 芥黄
 )
 
-private const val DEFAULT_ACCENT = "#FF9D7CE0"
+private const val DEFAULT_ACCENT = DEFAULT_ACCENT_HEX
 
 /** 「自动」模式预览卡的对角线裁剪形状：保留左上三角（亮色部分）。 */
 private val DiagonalShape = GenericShape { size, _ ->
@@ -92,7 +93,7 @@ fun ThemeSettingsContent() {
         mutableStateOf(currentHex != null && currentHex !in PRESET_ACCENTS)
     }
     var customColor by remember(currentHex) {
-        mutableStateOf(parseColorHex(currentHex) ?: TuanyingPink)
+        mutableStateOf(parseColorHex(currentHex) ?: DefaultAccent)
     }
     var hsv by remember(customColor) { mutableStateOf(colorToHsv(customColor)) }
 
@@ -174,7 +175,7 @@ fun ThemeSettingsContent() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PRESET_ACCENTS.forEach { hex ->
-                val color = parseColorHex(hex) ?: TuanyingPink
+                val color = parseColorHex(hex) ?: DefaultAccent
                 val selected = currentHex == hex || (currentHex == null && hex == DEFAULT_ACCENT)
                 PaletteSwatch(
                     color = color,

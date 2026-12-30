@@ -55,9 +55,10 @@ fun ScheduleScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    // 数据源切换后，主动重新拉取排期数据；同源重复进入不重复加载（去重在 ViewModel 内完成）。
+    // 播放资源或番剧信息管理配置变更后，主动重新拉取排期数据（去重在 ViewModel 内完成）。
     val sourceId by viewModel.currentSourceId.collectAsStateWithLifecycle()
-    LaunchedEffect(sourceId) { viewModel.loadIfSourceChanged() }
+    val infoRevision by viewModel.infoRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(sourceId, infoRevision) { viewModel.loadIfSourceChanged() }
 
     // 主题套装顶头图（head_bg）：与首页头图区保持一致；未应用套装时为 null。
     val headBg = LocalThemePackAssets.current?.headBg

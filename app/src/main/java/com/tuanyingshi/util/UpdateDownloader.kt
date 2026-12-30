@@ -8,6 +8,9 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -28,6 +31,14 @@ object UpdateDownloader {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    private val _downloadState = MutableStateFlow(UpdateDownloadState())
+    /** 应用内更新的实时下载状态（供强制更新阻断弹窗展示进度 / 安装 / 重试入口）。 */
+    val downloadState: StateFlow<UpdateDownloadState> = _downloadState.asStateFlow()
+
+    fun setDownloadState(state: UpdateDownloadState) {
+        _downloadState.value = state
+    }
 
     /** FileProvider authority（与 AndroidManifest 中声明一致）。 */
     private fun authority(context: Context) = "${context.packageName}.fileprovider"
@@ -152,12 +163,14 @@ object UpdateDownloader {
         fileName: String,
         channel: String,
         version: String,
+        force: Boolean = false,
     ) {
         val intent = Intent(context, UpdateDownloadService::class.java).apply {
             putExtra(UpdateDownloadService.EXTRA_URL, url)
             putExtra(UpdateDownloadService.EXTRA_FILE_NAME, fileName)
             putExtra(UpdateDownloadService.EXTRA_CHANNEL, channel)
             putExtra(UpdateDownloadService.EXTRA_VERSION, version)
+            putExtra(UpdateDownloadService.EXTRA_FORCE, force)
         }
         ContextCompat.startForegroundService(context, intent)
     }
@@ -175,3 +188,23 @@ object UpdateDownloader {
         }
     }
 }
+
+/** 下载阶段。 */
+enum class UpdateDownloadStage {
+    IDLE,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED,
+}
+
+/**
+ * 应用内更新下载状态。
+ * @param percent -1 表示进度不可知，0~100 为百分比。
+ * @param fileName 已完成的 APK 文件名，供「安装更新」按钮直接定位文件。
+ */
+data class UpdateDownloadState(
+    val stage: UpdateDownloadStage = UpdateDownloadStage.IDLE,
+    val percent: Int = -1,
+    val version: String = "",
+    val fileName: String = "",
+)

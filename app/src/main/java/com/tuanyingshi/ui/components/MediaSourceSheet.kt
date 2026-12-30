@@ -26,13 +26,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -192,7 +190,7 @@ fun MediaSourceSheet(
                 LazyColumn(Modifier.fillMaxWidth()) {
                     itemsIndexed(candidates, key = { _, c -> c.sourceId }) { _, candidate ->
                         val state = queryStates.firstOrNull { it.ruleId == candidate.sourceId }
-                            SimpleSourceItem(
+                        SimpleSourceItem(
                             candidate = candidate,
                             isCurrentSource = candidate.sourceId == currentSourceId,
                             needsVerify = state?.status == SourceQueryStatus.NeedsVerify,
@@ -564,8 +562,8 @@ private fun DetailedModeContent(
         itemsIndexed(filtered, key = { _, e -> "${e.candidate.sourceId}-${e.lineIndex}-${e.index}-${e.episode.url}" }) { _, e ->
             ResourceRow(
                 entry = e,
-                isCurrent = e.candidate.sourceId == currentSourceId &&
-                    e.lineIndex == currentChannelIndexFor(e),
+                // 资源行本身的线路即其所在线路，当前源下的所有资源行都视为「当前」高亮
+                isCurrent = e.candidate.sourceId == currentSourceId,
                 onClick = { onSelectEpisode(e.candidate, e.lineIndex, e.episode) },
             )
         }
@@ -582,11 +580,8 @@ private fun DetailedModeContent(
     }
 }
 
-/** 当前线路高亮：资源行自身的线路即其所在线路，无需额外映射。 */
-private fun currentChannelIndexFor(e: ResourceEntry): Int = e.lineIndex
-
 /**
- * 逐源统计 chip：图标 + 资源数；查询中转圈，无资源 ×，需验证橙色「验」。
+ * 逐源统计 chip：图标 + 资源数；查询中转圈，无资源 ×，需验证橙色「验」，跳过验证灰色「略」。
  * 点击按该源筛选资源列表（再次点击取消），选中态高亮描边。
  */
 @Composable
@@ -651,6 +646,11 @@ private fun SourceStatChip(
                 "验",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.tertiary,
+            )
+            SourceQueryStatus.SkippedVerify -> Text(
+                "略",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.outline,
             )
         }
     }
@@ -770,13 +770,6 @@ private fun ResourceRow(entry: ResourceEntry, isCurrent: Boolean, onClick: () ->
         }
     }
 }
-
-/**
- * 长链接默认按「单词」排版，一整串 URL 会溢出屏幕。每隔 24 个字符插入零宽空格，
- * 让 Compose Text 可以换行但显示内容不变（复制按钮使用原始 [url]）。
- */
-private fun breakableUrl(url: String): String =
-    if (url.length <= 24) url else url.chunked(24).joinToString("\u200B")
 
 @Composable
 private fun MiniTag(text: String, bg: androidx.compose.ui.graphics.Color, fg: androidx.compose.ui.graphics.Color) {
@@ -903,112 +896,3 @@ private fun EditQueryDialog(
 /** 圆角容器修饰：资源行 / 统计 chip / 线路 chip 共用。 */
 private fun Modifier.clipChip(shape: RoundedCornerShape = RoundedCornerShape(10.dp)): Modifier = clip(shape)
 
-/** 延迟着色：<200ms 绿、<600ms 黄、否则红，帮助用户快速判断线路快慢。 */
-private fun latencyColor(ms: Long): Color = when {
-    ms < 200L -> Color(0xFF2E7D32)
-    ms < 600L -> Color(0xFFF9A825)
-    else -> Color(0xFFC62828)
-}
-
-/** 详细模式资源条目：某源某线路下的一集，附从名称解析出的属性。 */
-private data class ResourceEntry(
-    val candidate: SourceCandidate,
-    val lineIndex: Int,
-    val lineName: String,
-    val episode: Episode,
-    val index: Int,
-    val resolution: String?,
-    val subtitle: String?,
-    val group: String?,
-    /** 解析出的集序号（第 x 集/话）；解析不到用位置序号。 */
-    val epNumber: Int?,
-)
-
-/** 把全部候选展开为资源条目列表（详细模式数据源）。 */
-private fun buildResourceEntries(candidates: List<SourceCandidate>): List<ResourceEntry> {
-    val list = mutableListOf<ResourceEntry>()
-    candidates.forEach { c ->
-        c.channels.keys.sorted().forEach { line ->
-            val eps = c.channels[line].orEmpty()
-            val lineName = c.channelNames.getOrNull(c.channels.keys.sorted().indexOf(line)) ?: ""
-            eps.forEachIndexed { idx, ep ->
-                val text = "${c.channelNames.getOrNull(c.channels.keys.sorted().indexOf(line)).orEmpty()} ${ep.name}"
-                list.add(
-                    ResourceEntry(
-                        candidate = c,
-                        lineIndex = line,
-                        lineName = lineName,
-                        episode = ep,
-                        index = idx,
-                        resolution = parseResolution(text),
-                        subtitle = parseSubtitle(text),
-                        group = parseFansub(text),
-                        epNumber = parseEpisodeNumber(ep.name) ?: (idx + 1),
-                    ),
-                )
-            }
-        }
-    }
-    return list
-}
-
-private fun distinctNonNull(entries: List<ResourceEntry>, selector: (ResourceEntry) -> String?): List<String> =
-    entries.mapNotNull(selector).distinct().sorted()
-
-private val RESOLUTION_RE = Regex("(2160P|1080[PI]|1080P|720P|480P|360P|4K|蓝光|高清|超清|原画)", RegexOption.IGNORE_CASE)
-
-/** 从线路/集名解析分辨率标签（统一为大写规范形，2160P 归一为 4K）。 */
-private fun parseResolution(text: String): String? {
-    val m = RESOLUTION_RE.find(text) ?: return null
-    val v = m.value.uppercase().replace("1080I", "1080P")
-    return if (v == "2160P") "4K" else v
-}
-
-private val SUBTITLE_RE = Regex("简中|简体中字|简体|简日|繁中|繁体|中字|中文字幕|双语|官方中字")
-
-/** 从线路/集名解析字幕语言标签（归一为 简中 / 繁中 / 中字）。 */
-private fun parseSubtitle(text: String): String? {
-    val m = SUBTITLE_RE.find(text) ?: return null
-    return when {
-        m.value.startsWith("简") -> "简中"
-        m.value.startsWith("繁") -> "繁中"
-        else -> "中字"
-    }
-}
-
-private val FANSUB_RE = Regex("[\\u4e00-\\u9fa5A-Za-z0-9]{1,12}(?:字幕组|汉化组)")
-
-/** 从线路/集名解析字幕组名（如「千夏字幕组」）。 */
-private fun parseFansub(text: String): String? = FANSUB_RE.find(text)?.value
-
-private val EP_NUM_RE = Regex("第?\\s*(\\d{1,4})\\s*[集话話期]")
-
-/** 从集名解析集序号（「第 03 话」→ 3）；解析不到返回 null（调用方回退位置序号）。 */
-private fun parseEpisodeNumber(name: String): Int? =
-    EP_NUM_RE.find(name)?.groupValues?.get(1)?.toIntOrNull()
-        ?: Regex("^\\s*(\\d{1,4})$").find(name.trim())?.groupValues?.get(1)?.toIntOrNull()
-
-/** 数据源图标：有 iconUrl 用圆形远程图，否则用 Language 占位（与设置页一致）。 */
-@Composable
-fun SourceIcon(iconUrl: String, size: androidx.compose.ui.unit.Dp) {
-    if (iconUrl.isNotBlank()) {
-        coil.compose.AsyncImage(
-            model = iconUrl,
-            contentDescription = null,
-            modifier = Modifier.size(size).clip(androidx.compose.foundation.shape.CircleShape),
-        )
-    } else {
-        Box(
-            modifier = Modifier.size(size).clip(androidx.compose.foundation.shape.CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Filled.Language,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(size * 0.6f),
-            )
-        }
-    }
-}

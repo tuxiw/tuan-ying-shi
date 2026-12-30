@@ -198,9 +198,6 @@ fun PlayerScreen(
     // 当前集自动匹配到的弹幕番剧/集信息（播放页展示 + 手动切换）
     val danmakuMatch by viewModel.danmakuMatch.collectAsStateWithLifecycle()
     val showDanmakuSearchDialog by viewModel.showDanmakuSearch.collectAsStateWithLifecycle()
-    val danmakuSearchResults by viewModel.danmakuSearchResults.collectAsStateWithLifecycle()
-    val danmakuSearching by viewModel.danmakuSearching.collectAsStateWithLifecycle()
-    var danmakuQuery by remember { mutableStateOf("") }
     val context = LocalContext.current
 
     var showSourceSheet by remember { mutableStateOf(false) }
@@ -301,76 +298,13 @@ fun PlayerScreen(
 
     // 弹幕手动匹配搜索面板：展示当前自动匹配的弹幕番剧/集，并允许按关键词搜索、手动选定为当前集弹幕来源。
     if (showDanmakuSearchDialog) {
-        // 打开时若已有查询词（来自当前匹配/番名），自动搜一次，让用户立即看到候选
-        LaunchedEffect(Unit) {
-            if (danmakuQuery.isNotBlank()) viewModel.searchDanmaku(danmakuQuery)
-        }
-        AlertDialog(
-            onDismissRequest = { viewModel.closeDanmakuSearch() },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { viewModel.closeDanmakuSearch() }) { Text("关闭") }
+        com.tuanyingshi.ui.player.danmaku.DanmakuMatchDialog(
+            initialQuery = danmakuMatch?.animeTitle ?: anime?.title.orEmpty(),
+            onSelect = {
+                viewModel.selectDanmakuMatch(it)
+                danmakuOn = true
             },
-            title = { Text("选择弹幕匹配") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = danmakuQuery,
-                        onValueChange = { danmakuQuery = it },
-                        label = { Text("番名 / 集名关键词") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { if (danmakuQuery.isNotBlank()) viewModel.searchDanmaku(danmakuQuery) },
-                        ),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = { if (danmakuQuery.isNotBlank()) viewModel.searchDanmaku(danmakuQuery) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("搜索") }
-                    Spacer(Modifier.height(8.dp))
-                    when {
-                        danmakuSearching -> Box(
-                            Modifier.fillMaxWidth().height(140.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { CircularProgressIndicator() }
-                        danmakuSearchResults.isEmpty() -> Text(
-                            if (danmakuQuery.isBlank()) "输入关键词后搜索弹幕对应的番剧与集数"
-                            else "未找到匹配的弹幕",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                            items(danmakuSearchResults) { entry ->
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            viewModel.selectDanmakuMatch(entry)
-                                            danmakuOn = true
-                                        }
-                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                ) {
-                                    Text(
-                                        entry.animeTitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        entry.episodeTitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                HorizontalDivider()
-                            }
-                        }
-                    }
-                }
-            },
+            onDismiss = { viewModel.closeDanmakuSearch() },
         )
     }
 
@@ -1166,13 +1100,10 @@ fun PlayerScreen(
         Column(modifier = modifier) {
             // 弹幕匹配信息条：常驻显示在信息面板顶部（选集/简介上方），展示当前自动匹配的弹幕番剧/集；
             // 未匹配到时提示用户点击自行匹配。点击打开弹幕匹配搜索面板。
-            DanmakuMatchBar(
+            com.tuanyingshi.ui.player.danmaku.DanmakuMatchBar(
                 match = danmakuMatch,
                 modifier = Modifier.fillMaxWidth(),
-                onSearch = {
-                    danmakuQuery = danmakuMatch?.animeTitle ?: anime?.title ?: ""
-                    viewModel.openDanmakuSearch()
-                },
+                onSearch = { viewModel.openDanmakuSearch() },
             )
             // 发弹幕：用当前播放位置作为弹幕出现时间点
             DanmakuSendBar(
@@ -1436,69 +1367,6 @@ private fun DanmakuSendBar(
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送弹幕")
-            }
-        }
-    }
-}
-
-/**
- * 播放页弹幕匹配信息浮标：展示当前自动匹配到的弹弹play 弹幕番剧/集，点击打开手动搜索面板切换。
- */
-@Composable
-/**
- * 弹幕匹配信息条：常驻显示在信息面板顶部（选集 / 简介上方）。
- * - 已匹配：展示「番名 · 集名」，点击可更换匹配。
- * - 未匹配：提示用户点击自行选择对应的番剧 / 集。
- */
-private fun DanmakuMatchBar(
-    match: DanmakuMatchInfo?,
-    modifier: Modifier = Modifier,
-    onSearch: () -> Unit,
-) {
-    Surface(
-        modifier = modifier.clickable(onClick = onSearch),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                Icons.Filled.Subtitles,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(Modifier.weight(1f)) {
-                if (match != null) {
-                    Text(
-                        text = "弹幕匹配：${match.animeTitle} · ${match.episodeTitle}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "点击可更换弹幕对应的番剧 / 集",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                } else {
-                    Text(
-                        text = "未匹配到弹幕，点击选择对应的番剧 / 集",
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                    )
-                }
-            }
-            IconButton(onClick = onSearch) {
-                Icon(
-                    Icons.Filled.Search,
-                    contentDescription = "选择弹幕匹配",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
             }
         }
     }

@@ -34,6 +34,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val LOG_TAG = "WebViewUtil"
 
+/** 旧 WebView 延迟销毁窗口（与 [scheduleSafeDestroyWebView] 保持一致）。 */
+private const val DESTROY_DELAY_MS = 500L
+
 /**
  * 全局 WebView 互斥锁。
  *
@@ -52,6 +55,9 @@ class WebViewUtil {
 
     private var webView: WebView? = null
 
+    /** 上一次调用 [destroyWebView] 的时刻；用于避免延迟销毁与下一次新建 WebView 抢同一渲染进程。 */
+    private var lastDestroyAtMs = 0L
+
     /**
      * @param mediaOnly 命中站点正则后是否还要求 URL 是媒体直链。
      *   抓媒体直链时为 true，避免网页链接（如嵌套播放页）被当成视频地址返回；
@@ -66,10 +72,13 @@ class WebViewUtil {
         referer: String = "",
         mediaOnly: Boolean = true,
     ): String = withContext(Dispatchers.Main) {
+        val lockWaitStart = System.currentTimeMillis()
+        "interceptRequest: 等待 webViewLock url=${url.take(140)}".log(LOG_TAG)
         webViewLock.withLock {
+        val lockWaitMs = System.currentTimeMillis() - lockWaitStart
         createWebView(userAgent)
 
-        "interceptRequest: 入口 url=${url.take(160)} regex='$regex' timeoutMs=$timeoutMs referer=${referer.take(60)} ua.len=${userAgent.length}".log(LOG_TAG)
+        "interceptRequest: 入口 url=${url.take(160)} regex='$regex' timeoutMs=$timeoutMs referer=${referer.take(60)} ua.len=${userAgent.length} lockWait=${lockWaitMs}ms".log(LOG_TAG)
         val regexPattern = regex.toRegex()
         // 兜底：站点 matchVideoUrl 配错/为空时，退而捕获任意 HLS/MP4 直链（含查询串）。
         // 苹果CMS 类站点（如 jibi）由播放器 JS 经 XHR/fetch 拉取 m3u8，
@@ -306,7 +315,13 @@ class WebViewUtil {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(userAgent: String) {
+    private suspend fun createWebView(userAgent: String) {
+        // destroyWebView 把旧 WebView 的销毁推迟 500ms 以规避渲染进程崩溃（code -1）。
+        // 若紧接着（如搜索→详情→播放连续跳转）就新建 WebView，新旧实例会共享同一 Chromium
+        // 渲染进程，旧实例延迟 destroy 时可能把新实例的渲染进程一起杀掉，导致播放页
+        // onRenderProcessGone / 永远拦不到 m3u8。这里等旧实例销毁窗口结束再创建。
+        val remain = DESTROY_DELAY_MS - (System.currentTimeMillis() - lastDestroyAtMs)
+        if (remain > 0) delay(remain)
         destroyWebView()
         webView = WebView(TuanyingApp.getInstance()).apply {
             settings.javaScriptEnabled = true
@@ -328,6 +343,7 @@ class WebViewUtil {
     private fun destroyWebView() {
         val v = webView
         webView = null
+        lastDestroyAtMs = System.currentTimeMillis()
         scheduleSafeDestroyWebView(v)
         "DestroyWebView(scheduled)".log(LOG_TAG)
     }
@@ -433,7 +449,7 @@ fun safeDestroyWebView(webView: WebView?) {
 fun scheduleSafeDestroyWebView(webView: WebView?) {
     if (webView == null) return
     try {
-        webView.postDelayed({ safeDestroyWebView(webView) }, 500)
+        webView.postDelayed({ safeDestroyWebView(webView) }, DESTROY_DELAY_MS)
     } catch (t: Throwable) {
         safeDestroyWebView(webView)
     }

@@ -9,6 +9,7 @@ import com.tuanyingshi.data.local.entity.HistoryEntity
 import com.tuanyingshi.data.remote.backend.BackendClient
 import com.tuanyingshi.data.remote.backend.FeedbackRequestDTO
 import com.tuanyingshi.data.remote.backend.RatingRequestDTO
+import com.tuanyingshi.data.remote.parse.AnimeInfoRouter
 import com.tuanyingshi.data.repository.UserRatingRepository
 import com.tuanyingshi.data.repository.FavoriteRepository
 import com.tuanyingshi.data.repository.HistoryRepository
@@ -18,6 +19,7 @@ import com.tuanyingshi.domain.model.Episode
 import com.tuanyingshi.domain.model.SourceCandidate
 import com.tuanyingshi.domain.model.SourceQueryState
 import com.tuanyingshi.domain.repository.AnimeRepository
+import com.tuanyingshi.util.AnimeInfoPrefs
 import com.tuanyingshi.util.BackendPrefs
 import com.tuanyingshi.util.Resource
 import com.tuanyingshi.util.SourceHolder
@@ -75,13 +77,15 @@ class DetailViewModel @Inject constructor(
      * 当前生效的数据源 id（初始来自导航参数，换源后跟随用户选择）。
      * 播放页导航时带上它，保证播放页按同一个源解析详情 / 选集。
      */
-    private val _currentSourceId = MutableStateFlow(sourceId)
+    private val _currentSourceId = MutableStateFlow(
+        sourceId.takeIf { it != AnimeInfoRouter.DANDANPLAY_SOURCE_ID }.orEmpty(),
+    )
     val currentSourceId: StateFlow<String> = _currentSourceId.asStateFlow()
 
     /**
      * 当前生效源自己的详情地址（规则站 URL）。
      * 用户换源后跳播放页必须带上它，否则播放页用原 detailUrl 重新取详情会被聚合源静默回退，
-     * 导致「详情页选了 A 源，播放页却是 B 源 / 弹弹play」。
+     * 导致「详情页选了 A 源，播放页却是 B 源」。
      */
     private val _selectedSourceDetailUrl = MutableStateFlow("")
     val selectedSourceDetailUrl: StateFlow<String> = _selectedSourceDetailUrl.asStateFlow()
@@ -97,7 +101,7 @@ class DetailViewModel @Inject constructor(
     private val _channelsLoading = MutableStateFlow(false)
     val channelsLoading: StateFlow<Boolean> = _channelsLoading.asStateFlow()
 
-    /** 所有可用 CSS 源候选（「数据源」选择器用），由 [loadSourceCandidates] 填充。 */
+    /** 所有可用 CSS 源候选（「播放资源」选择器用），由 [loadSourceCandidates] 填充。 */
     private val _sourceCandidates = MutableStateFlow<List<SourceCandidate>>(emptyList())
     val sourceCandidates: StateFlow<List<SourceCandidate>> = _sourceCandidates.asStateFlow()
 
@@ -130,6 +134,10 @@ class DetailViewModel @Inject constructor(
     /** 一次性提示（评分 / 报错结果），UI 展示后调用 [consumeMessage] 清空。 */
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** 番剧信息管理配置版本号；变更后重新加载详情与选集。 */
+    val infoRevision: StateFlow<Int> = AnimeInfoPrefs.revision
+    private var loadedInfoRevision: Int = AnimeInfoPrefs.revision.value
 
     fun consumeMessage() {
         _message.value = null
@@ -169,6 +177,21 @@ class DetailViewModel @Inject constructor(
             }
         }
 
+        loadDetail()
+
+        // 后端模式 + 已登录：回填「我的评分」，让详情页评分入口显示历史评分
+        loadMyRating()
+    }
+
+    /** 「番剧信息管理」调整详情来源后重新拉取详情与选集。 */
+    fun refreshIfInfoChanged() {
+        val revision = AnimeInfoPrefs.revision.value
+        if (loadedInfoRevision == revision) return
+        loadedInfoRevision = revision
+        loadDetail()
+    }
+
+    private fun loadDetail() {
         viewModelScope.launch {
             when (val res = animeRepository.getAnimeDetail(detailUrl, SourceHolder.currentSourceMode, sourceId)) {
                 is Resource.Success -> {
@@ -182,14 +205,21 @@ class DetailViewModel @Inject constructor(
                         else (d?.channelIndex ?: 0).coerceIn(0, channels.size - 1)
                     _selectedChannel.value = initialChannel
                     _episodes.value = channels[initialChannel] ?: d?.episodes.orEmpty()
-                    // 来源标识：优先用详情自带（CSS 规则源），否则回退当前资源源（如「次元城」）
+                    // 来源标识：优先用详情自带（CSS 规则源），否则回退当前播放资源。
+                    // 弹弹play 仅提供番剧信息 / 选集，不是播放数据源，绝不显示为「数据源：弹弹play」。
                     val rs = SourceHolder.getResourceSource(SourceHolder.currentSourceId)
-                    _sourceName.value = d?.sourceName?.takeIf { it.isNotBlank() } ?: rs?.name ?: ""
-                    _iconUrl.value = d?.iconUrl?.takeIf { it.isNotBlank() } ?: rs?.iconUrl ?: ""
-                    val activeSourceId = d?.sourceId?.takeIf { it.isNotBlank() } ?: sourceId
+                    val isDandanDetail = d?.sourceId == AnimeInfoRouter.DANDANPLAY_SOURCE_ID ||
+                        d?.sourceName == "弹弹play"
+                    val detailSourceName = d?.sourceName?.takeIf { it.isNotBlank() && !isDandanDetail }
+                    val detailIconUrl = d?.iconUrl?.takeIf { it.isNotBlank() && !isDandanDetail }
+                    _sourceName.value = detailSourceName ?: rs?.name ?: ""
+                    _iconUrl.value = detailIconUrl ?: rs?.iconUrl ?: ""
+                    val activeSourceId = d?.sourceId?.takeIf { it.isNotBlank() && !isDandanDetail }
+                        ?: sourceId.takeIf { it != AnimeInfoRouter.DANDANPLAY_SOURCE_ID }.orEmpty()
                     _currentSourceId.value = activeSourceId
                     // 初始详情本身来自 detailUrl：若它已确定是某个规则的详情，播放页可直接复用
-                    _selectedSourceDetailUrl.value = if (activeSourceId.isNotBlank()) detailUrl else ""
+                    _selectedSourceDetailUrl.value =
+                        if (activeSourceId.isNotBlank() && !isDandanDetail) detailUrl else ""
                     d?.let { recordBrowse(it) }
                 }
                 is Resource.Error -> {
@@ -201,9 +231,6 @@ class DetailViewModel @Inject constructor(
             }
             _isFavorite.value = favoriteRepository.isFavorite(detailUrl)
         }
-
-        // 后端模式 + 已登录：回填「我的评分」，让详情页评分入口显示历史评分
-        loadMyRating()
     }
 
     /**
@@ -239,7 +266,7 @@ class DetailViewModel @Inject constructor(
     }
 
     /**
-     * 为「数据源」选择器构建所有可用 CSS 源候选（按标题搜索各源并取回线路）。
+     * 为「播放资源」选择器构建所有可用 CSS 源候选（按标题搜索各源并取回线路）。
      *
      * @param titleOverride 用户在「编辑查询请求」里改过的主搜索名；传非空值会覆盖番剧标题
      *   并失效该标题的候选缓存。
@@ -259,8 +286,11 @@ class DetailViewModel @Inject constructor(
         if (title.isBlank()) return
         if (force) SourceCandidateProvider.invalidate(title)
         // 当前源（详情页已成功加载）作为兜底候选，保证选择器至少 1 个可用源
-        val current = if (detail.sourceId.isNotBlank() && _channels.value.isNotEmpty()) {
-            SourceCandidate(
+        val canUseDetailAsCandidate = detail.sourceId.isNotBlank() &&
+            detail.sourceId != AnimeInfoRouter.DANDANPLAY_SOURCE_ID &&
+            detail.sourceName != "弹弹play"
+        val current = if (canUseDetailAsCandidate) {
+            SourceCandidateProvider.currentCandidate(
                 sourceId = detail.sourceId,
                 sourceName = detail.sourceName.ifBlank {
                     SourceHolder.getResourceSource(detail.sourceId)?.name ?: detail.sourceId
@@ -289,7 +319,7 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    /** 在「数据源」选择器中选择某 CSS 源的某线路：用该源的选集替换当前展示。 */
+    /** 在「播放资源」选择器中选择某 CSS 源的某线路：用该源的选集替换当前展示。 */
     fun selectDetailSource(candidate: SourceCandidate, line: Int) {
         val ch = candidate.channels
         if (line !in ch.keys) return

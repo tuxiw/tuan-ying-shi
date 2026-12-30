@@ -33,8 +33,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.tuanyingshi.ui.theme.DarkSurface
-import com.tuanyingshi.ui.theme.OnDark
 
 /**
  * 首次进入 App 的「免费说明 / 官方下载地址」公告弹窗。
@@ -49,12 +47,13 @@ fun AnnouncementDialog(onDismiss: () -> Unit) {
     val canClose by remember { derivedStateOf { !scrollState.canScrollForward } }
     val uriHandler = LocalUriHandler.current
     val linkColor = MaterialTheme.colorScheme.primary
-    val body = remember { buildAnnouncementAnnotated(linkColor) }
+    val bodyColor = MaterialTheme.colorScheme.onSurface
+    val body = remember(linkColor, bodyColor) { buildAnnouncementAnnotated(linkColor, bodyColor) }
 
     Dialog(onDismissRequest = { /* 必须阅读到底才能关闭，禁止点外部关闭 */ }) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = DarkSurface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .fillMaxHeight(0.82f),
@@ -64,7 +63,7 @@ fun AnnouncementDialog(onDismiss: () -> Unit) {
                 Text(
                     text = "欢迎使用团影视",
                     style = MaterialTheme.typography.titleLarge,
-                    color = OnDark,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(20.dp),
                 )
                 DividerLine()
@@ -84,7 +83,7 @@ fun AnnouncementDialog(onDismiss: () -> Unit) {
                                 ?.let { runCatching { uriHandler.openUri(it.item) } }
                         },
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            color = OnDark,
+                            color = MaterialTheme.colorScheme.onSurface,
                             lineHeight = 22.sp,
                         ),
                     )
@@ -122,13 +121,13 @@ fun AnnouncementDialog(onDismiss: () -> Unit) {
 }
 
 /** 公告正文：GitHub 主下载地址 + Gitee 国内备用地址 + 反馈链接，均可点击。 */
-private fun buildAnnouncementAnnotated(linkColor: Color): AnnotatedString {
+private fun buildAnnouncementAnnotated(linkColor: Color, bodyColor: Color): AnnotatedString {
     // GitHub 为主下载地址，Gitee 为国内备用镜像，二者内容一致。
     val githubUrl = "https://github.com/tuxiw/tuan-ying-shi"
     val giteeUrl = "https://gitee.com/tuxiw/tuan-ying-shi"
     val feedbackUrl = "https://gitee.com/tuxiw/tuan-ying-shi/issues"
     return buildAnnotatedString {
-        withStyle(SpanStyle(color = OnDark)) {
+        withStyle(SpanStyle(color = bodyColor)) {
             append("嗨，欢迎来到团影视！很高兴在这里遇见你～\n")
             append("在开始使用前，花一分钟看看下面的说明，能帮你更安心、顺畅地用上我们。\n\n")
             append("【完全免费，请放心用】\n")
@@ -171,6 +170,6 @@ private fun DividerLine() {
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .height(1.dp)
-            .background(OnDark.copy(alpha = 0.08f)),
+            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)),
     )
 }

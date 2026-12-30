@@ -30,6 +30,8 @@ fun ExpandableText(
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
     collapsedMaxLines: Int = 3,
+    expandLabel: String = "展开全文",
+    collapseLabel: String = "收起",
 ) {
     var expanded by remember { mutableStateOf(false) }
     var isExpandable by remember { mutableStateOf(false) }
@@ -48,7 +50,7 @@ fun ExpandableText(
         )
         if (isExpandable) {
             Text(
-                text = if (expanded) "收起" else "展开全文",
+                text = if (expanded) collapseLabel else expandLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier

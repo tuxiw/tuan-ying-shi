@@ -2,6 +2,7 @@ package com.tuanyingshi.util.source_rule
 
 import org.seimicrawler.xpath.JXDocument
 
+import com.tuanyingshi.util.PlaybackPrefs
 import com.tuanyingshi.util.log
 
 /**
@@ -16,6 +17,9 @@ import com.tuanyingshi.util.log
  * 收割到的页面 HTML，供上层直接解析（省一次请求，对齐 Kazumi 的 tryParseHarvestedSearch）。
  */
 object AntiCrawlerGate {
+
+    /** 命中验证页且用户已开启「跳过需要验证的播放资源」时抛出，由 RuleExecutor 转为跳过标记。 */
+    class VerificationRequiredException : Exception("需要验证，已按设置跳过")
 
     /**
      * 判断原始 HTML 是否为验证页。
@@ -53,11 +57,17 @@ object AntiCrawlerGate {
         val cfg = rule.antiCrawler
         if (!cfg.enabled) return null
         val searchUrl = ResourceVerifyChecker.buildSearchRequestUrl(rule, keyword)
-        if (searchUrl != null && CloudflareDetector.isChallenge(html)) {
+        val isCf = searchUrl != null && CloudflareDetector.isChallenge(html)
+        if (!isCf && !detectsCaptchaChallenge(html, cfg)) return null
+        // 用户开启「跳过需要验证的播放资源」：不启动 WebView 验证/过盾，立即中止该源
+        if (PlaybackPrefs.isSkipNeedsVerify()) {
+            "$TAG maybeVerifySearch: 命中验证页且已开启跳过，直接放弃 rule=${rule.name} cf=$isCf".log(TAG)
+            throw VerificationRequiredException()
+        }
+        if (isCf) {
             "$TAG maybeVerifySearch: 命中 Cloudflare 挑战页，转 CF 链路 rule=${rule.name}".log(TAG)
             return recoverFromCloudflareOnly(searchUrl, rule.headers.userAgent)
         }
-        if (!detectsCaptchaChallenge(html, cfg)) return null
         "$TAG maybeVerifySearch: 命中验证页，启动 WebView 验证 rule=${rule.name}".log(TAG)
         return KazumiWebViewVerifier.verifySearch(rule, keyword)?.html
     }
@@ -66,8 +76,10 @@ object AntiCrawlerGate {
      * 纯 Cloudflare 链路：WebView 过盾 → cookie 回填，返回收割到的 HTML。
      * 「用网络层重发原请求」由 [RuleExecutor.recoverFromCloudflare] 负责（更靠近请求发起方）。
      */
-    suspend fun recoverFromCloudflareOnly(url: String, userAgent: String): String? =
-        CfVerificationCoordinator.verify(url, userAgent)?.html
+    suspend fun recoverFromCloudflareOnly(url: String, userAgent: String): String? {
+        if (PlaybackPrefs.isSkipNeedsVerify()) return null
+        return CfVerificationCoordinator.verify(url, userAgent)?.html
+    }
 
     private fun xpathExists(raw: String, xpath: String): Boolean {
         if (xpath.isBlank()) return false

@@ -69,6 +69,7 @@ import com.tuanyingshi.ui.settings.UsageReportScreen
 import com.tuanyingshi.ui.personalization.PersonalizationScreen
 import com.tuanyingshi.ui.personalization.SplashCoverSettingsScreen
 import com.tuanyingshi.ui.settings.DataSourceScreen
+import com.tuanyingshi.ui.settings.AnimeInfoSettingsScreen
 import com.tuanyingshi.ui.settings.DanmakuDataScreen
 import com.tuanyingshi.ui.settings.BackendSettingsScreen
 import com.tuanyingshi.ui.settings.AboutScreen
@@ -108,6 +109,7 @@ import com.tuanyingshi.ui.onboarding.HighlightTargets
 import com.tuanyingshi.ui.onboarding.highlightTarget
 import com.tuanyingshi.util.AnnouncePrefs
 import com.tuanyingshi.util.BackendPrefs
+import com.tuanyingshi.util.OnlineAnnouncementSource
 import com.tuanyingshi.util.OnboardingPrefs
 import com.tuanyingshi.util.NetworkMonitor
 import com.tuanyingshi.util.NotifPrefs
@@ -146,11 +148,22 @@ fun AppNavigation() {
     var lastBackPressTime by remember { mutableStateOf(0L) }
     // 首启权限说明弹窗状态（声明提前至此，供下方返回键门控使用；弹出逻辑见后面的 LaunchedEffect）
     var showPermissionIntro by remember { mutableStateOf(false) }
+    // 公告弹窗状态（提前声明，供返回键门控与首启顺序使用；弹窗渲染见文件末尾）
+    var showAnnounce by remember { mutableStateOf(false) }
+    var onlineAnnounce by remember { mutableStateOf<AnnouncementVO?>(null) }
+    var backendAnnounce by remember { mutableStateOf<AnnouncementVO?>(null) }
+    var announcementDecided by remember { mutableStateOf(false) }
+    val announcementBlocking = showAnnounce || onlineAnnounce != null || backendAnnounce != null
+    // 更新弹窗状态（提前收集，供下方返回键门控使用；弹窗渲染见文件末尾）
+    val updateDialog by com.tuanyingshi.util.UpdateChecker.dialogState.collectAsStateWithLifecycle()
+    val forceUpdateBlocking =
+        (updateDialog as? com.tuanyingshi.util.UpdateDialogState.Available)?.info?.isForceUpdate == true
 
     val atRoot = currentRoute == Screen.Home.route
-    // 权限说明弹窗打开期间一并禁用根返回逻辑：该弹窗禁止返回键关闭（见 DialogProperties），
-    // 而关闭被禁用的返回事件会穿透到根 BackHandler，此处屏蔽避免「弹窗开着却弹退出提示」
-    BackHandler(enabled = atRoot && !showPermissionIntro) {
+    // 阻断类弹窗（首启权限说明 / 公告 / 强制更新）打开期间禁用根返回逻辑：
+    // 这些弹窗禁止返回键关闭（见 DialogProperties），关闭被禁用的返回事件会穿透到根
+    // BackHandler，此处屏蔽避免「弹窗开着却弹退出提示或直接退出 App」
+    BackHandler(enabled = atRoot && !showPermissionIntro && !forceUpdateBlocking && !announcementBlocking) {
         if (!exitConfirm) {
             CategoryFilterState.reset()
             activity?.finish()
@@ -166,24 +179,32 @@ fun AppNavigation() {
         }
     }
 
-    // 首次进入 App：展示「免费说明 / 官方下载地址」公告，需阅读到底才能关闭。
-    // 首启固定顺序：欢迎公告 → 新手引导 → 权限说明。公告不再等引导看完——未看引导时它以弹窗
-    // 形式叠在引导页之上先出（引导是整页不是弹窗，不存在两个弹窗叠在一起的问题），
-    // 用户确认关闭后再继续引导。
-    // 后端模式下由后端公告接管，不再弹本地「免费说明」公告
-    var showAnnounce by remember { mutableStateOf(false) }
+    // 官方模式：启动时拉取在线公告（announcement.json），取展示期内优先级最高的一条。
+    // 展示期内存在有效在线公告时，用它替代默认欢迎公告，并标记欢迎公告已处理，
+    // 避免展示期结束后再补弹本地「免费说明」公告；网络失败时回退到本地欢迎公告。
+    // 后端模式下由后端公告接管，不走在线清单。
     LaunchedEffect(Unit) {
-        if (!BackendPrefs.isBackendMode() && !AnnouncePrefs.hasShown()) {
+        if (BackendPrefs.isBackendMode()) return@LaunchedEffect
+        val active = runCatching { OnlineAnnouncementSource.fetchPopup() }.getOrNull()
+        if (active != null) {
+            AnnouncePrefs.markShown()
+            if (active.forced || !AnnouncePrefs.hasRead(active.id)) {
+                onlineAnnounce = active
+            }
+        } else if (!AnnouncePrefs.hasShown()) {
             showAnnounce = true
         }
+        announcementDecided = true
     }
 
     // 后端模式：启动时拉取后端弹窗公告（forceShow=1 每次都弹，否则同一条只弹一次）
     // 受「后端公告推送」开关约束：关闭后不再自动弹出后端公告。
-    var backendAnnounce by remember { mutableStateOf<AnnouncementVO?>(null) }
     LaunchedEffect(Unit) {
         // 与本地公告一致：先出公告再引导（未看引导时公告叠在引导页上，确认后继续引导）
-        if (!BackendPrefs.isBackendMode() || !BackendPushPrefs.isAnnouncementPushEnabled()) return@LaunchedEffect
+        if (!BackendPrefs.isBackendMode() || !BackendPushPrefs.isAnnouncementPushEnabled()) {
+            announcementDecided = true
+            return@LaunchedEffect
+        }
         val ann = runCatching { BackendClient.api.announcementPopup() }
             .getOrNull()
             ?.takeIf { it.ok }
@@ -191,10 +212,11 @@ fun AppNavigation() {
         if (ann != null && (ann.forced || !AnnouncePrefs.hasRead(ann.id))) {
             backendAnnounce = ann
         }
+        announcementDecided = true
     }
 
-    // 首启流程最后一步（固定顺序：欢迎公告 → 新手引导 → 权限说明）：引导看完且本标记尚未
-    // 置位时弹出「权限说明」，介绍存储 / 通知权限用途并一次性申请；避免「用到才申请」导致
+    // 首启流程最后一步（固定顺序：公告 → 新手引导 → 权限说明）：引导看完且公告已处理后再弹出
+    // 「权限说明」，介绍存储 / 通知权限用途并一次性申请；避免「用到才申请」导致
     // 下载 / 本地播放 / 下载通知异常。相机权限（扫码登录）保持按需申请，不在此处请求。
     val onboardingShown by OnboardingPrefs.shown.collectAsStateWithLifecycle()
     // 首启拉起首页高亮蒙层引导；蒙层挂在最外层，与首页同时可见。
@@ -204,11 +226,13 @@ fun AppNavigation() {
             HighlightOnboardingController.start()
         }
     }
-    LaunchedEffect(onboardingShown) {
-        // 不与公告同时弹出：若公告正在展示，则等其关闭后再弹权限说明（关闭链见下方 onDismiss）
-        if (onboardingShown && !PermissionPrefs.introShown() && !showAnnounce) {
+    val tryShowPermissionIntro = {
+        if (announcementDecided && onboardingShown && !PermissionPrefs.introShown() && !announcementBlocking) {
             showPermissionIntro = true
         }
+    }
+    LaunchedEffect(onboardingShown, announcementDecided, announcementBlocking) {
+        tryShowPermissionIntro()
     }
 
     // 通知权限申请器（仅 Android 13+ 会真正弹窗；结果不论授权与否都结束首启流程）
@@ -406,6 +430,7 @@ fun AppNavigation() {
             composable(Screen.ThemeStore.route) { ThemeStoreScreen(navController) }
             composable(Screen.SplashCoverSettings.route) { SplashCoverSettingsScreen(navController) }
             composable(Screen.DataSource.route) { DataSourceScreen(navController) }
+            composable(Screen.AnimeInfo.route) { AnimeInfoSettingsScreen(navController) }
             composable(Screen.DanmakuData.route) { DanmakuDataScreen(navController) }
             composable(Screen.BackendSettings.route) { BackendSettingsScreen(navController) }
             composable(
@@ -635,9 +660,19 @@ fun AppNavigation() {
                 AnnouncePrefs.markShown()
                 showAnnounce = false
                 // 本地公告关闭后，若首启权限说明尚未展示，则紧接着弹出（避免两个弹窗叠在一起）
-                if (onboardingShown && !PermissionPrefs.introShown()) {
-                    showPermissionIntro = true
-                }
+                tryShowPermissionIntro()
+            },
+        )
+    }
+
+    // 在线公告弹窗（官方 CDN announcement.json；forceShow 的不写已读，保证每次启动都提醒）
+    onlineAnnounce?.let { ann ->
+        BackendAnnouncementDialog(
+            announcement = ann,
+            onDismiss = {
+                if (!ann.forced) AnnouncePrefs.markRead(ann.id)
+                onlineAnnounce = null
+                tryShowPermissionIntro()
             },
         )
     }
@@ -649,12 +684,12 @@ fun AppNavigation() {
             onDismiss = {
                 if (!ann.forced) AnnouncePrefs.markRead(ann.id)
                 backendAnnounce = null
+                tryShowPermissionIntro()
             },
         )
     }
 
     // 更新检查对话框（全局挂载）：发现新版本 / 手动检查结果都会在此弹窗反馈
-    val updateDialog by com.tuanyingshi.util.UpdateChecker.dialogState.collectAsStateWithLifecycle()
     UpdateDialogHost(
         state = updateDialog,
         onDismiss = { com.tuanyingshi.util.UpdateChecker.dismiss() },

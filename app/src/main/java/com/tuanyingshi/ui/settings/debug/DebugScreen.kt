@@ -1,8 +1,12 @@
 package com.tuanyingshi.ui.settings.debug
 
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.rememberScrollState
@@ -53,9 +58,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.tuanyingshi.data.remote.backend.AnnouncementVO
+import com.tuanyingshi.ui.components.BackendAnnouncementDialog
 import com.tuanyingshi.ui.components.isTablet
 import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.ui.navigation.Screen
@@ -64,6 +74,7 @@ import com.tuanyingshi.util.DebugLogCollector
 import com.tuanyingshi.util.DebugLogLevel
 import com.tuanyingshi.util.DebugLogLine
 import com.tuanyingshi.util.DebugPrefs
+import com.tuanyingshi.util.OnlineAnnouncementSource
 import com.tuanyingshi.util.UpdateChecker
 import com.tuanyingshi.util.UpdateDownloader
 import kotlinx.coroutines.CoroutineScope
@@ -92,7 +103,9 @@ private enum class LogTab { GENERAL, MATCH }
  * - WebView 日志开关（开启后收集 WebView 控制台 / 网络 / 源层异常）；
  * - 实时日志 / 错误日志查看器（可按级别筛选、清空、复制）；
  * - 数据源诊断工具入口（仅在此处可达）；
- * - 更新功能测试：测试更新弹窗（预览真实更新 UI）+ 更新包下载测试（实拉 APK 验证应用内更新链路）。
+ * - 更新功能测试：测试更新弹窗（普通 / 强制）+ 更新包下载测试（实拉 APK 验证应用内更新链路）；
+ * - 公告功能测试：实拉在线公告清单并预览公告弹窗（忽略展示期与已读状态）；
+ * - 权限获取情况：各项运行时 / 特殊权限的当前授权状态与直达设置入口。
  *
  * 平板适配：宽度 >= 600dp 时采用左右双栏（左=控制区，右=日志查看器），并限制最大内容宽度。
  */
@@ -181,6 +194,8 @@ private fun DebugControls(navController: NavController) {
     var dlStatus by remember { mutableStateOf("未开始") }
     var dlProgress by remember { mutableStateOf(-1) }
     var dlPath by remember { mutableStateOf<String?>(null) }
+    // 在线公告弹窗预览
+    var previewAnnounce by remember { mutableStateOf<AnnouncementVO?>(null) }
 
     // ===== 关闭调试模式 =====
     Row(
@@ -288,6 +303,28 @@ private fun DebugControls(navController: NavController) {
 
         Spacer(Modifier.height(8.dp))
 
+        // 强制更新弹窗测试：拉取远端 JSON 后强制把 isForceUpdate 置 true，
+        // 直接验证阻断式弹窗（无需修改线上清单）；弹出后只能完成更新或重启 App 才能返回调试页。
+        Button(
+            onClick = {
+                scope.launch {
+                    val info = UpdateChecker.fetchUpdateInfo()
+                    if (info != null) {
+                        UpdateChecker.showAvailable(info.copy(isForceUpdate = true))
+                    } else {
+                        Toast.makeText(context, "拉取更新信息失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("测试更新弹窗（强制）")
+        }
+
+        Spacer(Modifier.height(8.dp))
+
         // 更新包下载测试：按架构/语言选包并实拉 APK，验证应用内更新链路
         Button(
             onClick = {
@@ -379,6 +416,48 @@ private fun DebugControls(navController: NavController) {
         }
     }
 
+    // ===== 公告功能测试 =====
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(14.dp),
+    ) {
+        Text(
+            text = "公告功能测试",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(10.dp))
+        // 实拉在线公告清单首条并弹窗预览，忽略展示期与已读状态，便于提前验证公告样式
+        Button(
+            onClick = {
+                scope.launch {
+                    val ann = runCatching {
+                        OnlineAnnouncementSource.fetchAll(forceRefresh = true).firstOrNull()
+                    }.getOrNull()
+                    if (ann != null) {
+                        previewAnnounce = ann
+                    } else {
+                        Toast.makeText(context, "拉取在线公告失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("测试在线公告弹窗")
+        }
+    }
+
+    // ===== 权限获取情况 =====
+    PermissionStatusCard()
+
     // ===== 数据源诊断工具（仅此处可达） =====
     Button(
         onClick = { navController.navigate(Screen.Diagnostics.route) },
@@ -392,6 +471,202 @@ private fun DebugControls(navController: NavController) {
         Spacer(Modifier.size(8.dp))
         Text("数据源诊断（排错工具）")
     }
+
+    previewAnnounce?.let { ann ->
+        BackendAnnouncementDialog(
+            announcement = ann,
+            onDismiss = { previewAnnounce = null },
+        )
+    }
+}
+
+private enum class PermissionState { GRANTED, DENIED, NOT_APPLICABLE }
+
+private enum class PermissionSettingsTarget { APP_DETAILS, ALL_FILES, INSTALL_UNKNOWN }
+
+private data class PermissionItem(
+    val title: String,
+    val detail: String,
+    val state: PermissionState,
+    val settingsTarget: PermissionSettingsTarget,
+)
+
+/** 权限获取情况卡片：展示各运行时 / 特殊权限的授权状态，支持刷新与直达对应设置页。 */
+@Composable
+private fun PermissionStatusCard() {
+    val context = LocalContext.current
+    var revision by remember { mutableStateOf(0) }
+    // 从系统设置页返回时自动刷新授权状态
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
+    val items = remember(context, revision) { collectPermissionItems(context) }
+    val grantedCount = items.count { it.state == PermissionState.GRANTED }
+    val deniedCount = items.count { it.state == PermissionState.DENIED }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "权限获取情况",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { revision++ }) { Text("刷新") }
+            TextButton(onClick = {
+                openPermissionSettings(context, PermissionSettingsTarget.APP_DETAILS)
+            }) { Text("系统设置") }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "已授予 $grantedCount · 未授予 $deniedCount · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        items.forEach { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = item.detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                val (label, color) = when (item.state) {
+                    PermissionState.GRANTED -> "已授予" to Color(0xFF4CAF50)
+                    PermissionState.DENIED -> "未授予" to Color(0xFFE53935)
+                    PermissionState.NOT_APPLICABLE -> "不适用" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = color,
+                )
+                if (item.state == PermissionState.DENIED) {
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = { openPermissionSettings(context, item.settingsTarget) }) {
+                        Text("去授权", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 按当前 Android 版本采集 App 涉及的权限与特殊访问能力。 */
+private fun collectPermissionItems(context: Context): List<PermissionItem> {
+    val sdk = Build.VERSION.SDK_INT
+    fun isGranted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    fun state(permission: String): PermissionState =
+        if (isGranted(permission)) PermissionState.GRANTED else PermissionState.DENIED
+    fun stateIf(minSdk: Int, maxSdk: Int = Int.MAX_VALUE, permission: String): PermissionState =
+        if (sdk in minSdk..maxSdk) state(permission) else PermissionState.NOT_APPLICABLE
+
+    return listOf(
+        PermissionItem(
+            title = "相机 · CAMERA",
+            detail = "扫码登录 / 二维码扫描",
+            state = state(android.Manifest.permission.CAMERA),
+            settingsTarget = PermissionSettingsTarget.APP_DETAILS,
+        ),
+        PermissionItem(
+            title = "通知 · POST_NOTIFICATIONS",
+            detail = "下载进度、更新完成通知（Android 13+）",
+            state = stateIf(33, permission = android.Manifest.permission.POST_NOTIFICATIONS),
+            settingsTarget = PermissionSettingsTarget.APP_DETAILS,
+        ),
+        PermissionItem(
+            title = "所有文件访问 · MANAGE_EXTERNAL_STORAGE",
+            detail = "用户指定下载位置的共享存储读写（Android 11+）",
+            state = when {
+                sdk >= 30 -> if (Environment.isExternalStorageManager()) {
+                    PermissionState.GRANTED
+                } else {
+                    PermissionState.DENIED
+                }
+                sdk >= 23 -> state(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                else -> PermissionState.NOT_APPLICABLE
+            },
+            settingsTarget = if (sdk >= 30) {
+                PermissionSettingsTarget.ALL_FILES
+            } else {
+                PermissionSettingsTarget.APP_DETAILS
+            },
+        ),
+        PermissionItem(
+            title = "媒体视频 · READ_MEDIA_VIDEO",
+            detail = "Android 13+ 共享媒体视频访问",
+            state = stateIf(33, permission = android.Manifest.permission.READ_MEDIA_VIDEO),
+            settingsTarget = PermissionSettingsTarget.APP_DETAILS,
+        ),
+        PermissionItem(
+            title = "读取外部存储 · READ_EXTERNAL_STORAGE",
+            detail = "Android 6~10 共享存储访问",
+            state = stateIf(23, 32, android.Manifest.permission.READ_EXTERNAL_STORAGE),
+            settingsTarget = PermissionSettingsTarget.APP_DETAILS,
+        ),
+        PermissionItem(
+            title = "安装未知应用 · REQUEST_INSTALL_PACKAGES",
+            detail = "应用内更新安装 APK（Android 8+）",
+            state = if (sdk >= 26) {
+                if (context.packageManager.canRequestPackageInstalls()) {
+                    PermissionState.GRANTED
+                } else {
+                    PermissionState.DENIED
+                }
+            } else {
+                PermissionState.NOT_APPLICABLE
+            },
+            settingsTarget = PermissionSettingsTarget.INSTALL_UNKNOWN,
+        ),
+        PermissionItem(
+            title = "前台服务数据同步 · FOREGROUND_SERVICE_DATA_SYNC",
+            detail = "Android 14+ 后台下载更新包",
+            state = stateIf(34, permission = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"),
+            settingsTarget = PermissionSettingsTarget.APP_DETAILS,
+        ),
+    )
+}
+
+/** 跳转到对应权限设置页，并把本应用包名作为 URI 参数。 */
+private fun openPermissionSettings(context: Context, target: PermissionSettingsTarget) {
+    val intent = when (target) {
+        PermissionSettingsTarget.ALL_FILES ->
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+        PermissionSettingsTarget.INSTALL_UNKNOWN ->
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+        PermissionSettingsTarget.APP_DETAILS ->
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+    }.apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+        .onFailure {
+            Toast.makeText(context, "无法打开权限设置：${it.message}", Toast.LENGTH_SHORT).show()
+        }
 }
 
 /**

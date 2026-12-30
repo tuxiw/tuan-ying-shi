@@ -26,7 +26,7 @@ import androidx.compose.ui.window.Dialog
 import com.tuanyingshi.data.remote.backend.AnnouncementVO
 
 /**
- * 后端公告弹窗（对接 `GET /ops/announcement/popup`）。
+ * 在线公告弹窗（同时用于后端 `GET /ops/announcement/popup` 与官方 CDN `v1/announcement.json`）。
  *
  * - 展示标题 / 类型 / 正文；正文可滚动，超长公告也能完整阅读；
  * - 公告带 [AnnouncementVO.linkUrl] 时额外提供「查看详情」跳浏览器；

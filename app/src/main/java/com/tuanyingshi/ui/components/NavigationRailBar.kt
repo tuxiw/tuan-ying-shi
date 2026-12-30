@@ -2,6 +2,7 @@ package com.tuanyingshi.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -25,7 +25,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -101,7 +100,6 @@ fun NavigationRailBar(navController: NavController, currentRoute: String?) {
             RailItem(
                 icon = Icons.Filled.Search,
                 label = "搜索",
-                selected = currentRoute == Screen.Search.route,
                 showLabel = showLabels,
                 themeIcon = null,
                 tint = barTint(currentRoute == Screen.Search.route, tailColor, tailColorSelected),
@@ -130,7 +128,6 @@ fun NavigationRailBar(navController: NavController, currentRoute: String?) {
                     RailItem(
                         icon = tab.icon,
                         label = tab.label,
-                        selected = selected,
                         showLabel = showLabels,
                         themeIcon = themeIcon,
                         tint = barTint(selected, tailColor, tailColorSelected),
@@ -151,7 +148,6 @@ fun NavigationRailBar(navController: NavController, currentRoute: String?) {
             RailItem(
                 icon = Icons.Filled.Settings,
                 label = "设置",
-                selected = currentRoute == Screen.Settings.route,
                 showLabel = showLabels,
                 themeIcon = null,
                 tint = barTint(currentRoute == Screen.Settings.route, tailColor, tailColorSelected),
@@ -171,32 +167,29 @@ fun NavigationRailBar(navController: NavController, currentRoute: String?) {
 @Composable
 private fun barTint(selected: Boolean, tailColor: Color?, tailColorSelected: Color?): Color =
     if (selected) {
-        tailColorSelected ?: MaterialTheme.colorScheme.onPrimaryContainer
+        tailColorSelected ?: MaterialTheme.colorScheme.primary
     } else {
         tailColor ?: MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-/** Rail 中的单个条目：圆角选中背景 + 图标（+ 可选文字标签）。 */
+/** Rail 中的单个条目：仅图标 + 可选文字标签，无选中/点击背景（选中态由颜色区分）。 */
 @Composable
 private fun RailItem(
     icon: ImageVector,
     label: String,
-    selected: Boolean,
     showLabel: Boolean,
     themeIcon: File?,
     tint: Color,
     onClick: () -> Unit,
 ) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(containerColor)
-            .clickable(onClick = onClick)
+            .clickable(
+                onClick = onClick,
+                indication = null,
+                interactionSource = interactionSource,
+            )
             .padding(vertical = 8.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

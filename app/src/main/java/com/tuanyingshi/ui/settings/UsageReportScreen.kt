@@ -73,8 +73,8 @@ import kotlinx.coroutines.withContext
  * 二维码内容是一个指向报告网站的链接，数据以 base64url 编码放在 URL 的 `#d=` 片段中，
  * 网站端仅在本机浏览器解析，不上传服务器。隐私与协议见 [UsageReport]。
  *
- * 布局：手机竖排（二维码 + 说明）；平板（sw>=600dp）左右分栏——左侧二维码，
- * 右侧内嵌 WebView 直接打开同一份报告链接，无需换设备即可预览分析效果。
+ * 布局：手机端默认直接展示内嵌报告网页，二维码默认收起，可展开查看 / 分享；
+ * 平板（sw>=600dp）左右分栏——左侧二维码，右侧内嵌 WebView 直接打开同一份报告链接。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,6 +87,7 @@ fun UsageReportScreen(navController: NavController) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var showData by remember { mutableStateOf(false) }
+    var qrExpanded by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         loading = true
@@ -152,15 +153,7 @@ fun UsageReportScreen(navController: NavController) {
                     if (url != null) {
                         ReportPreviewPanel(url = url)
                     } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (error != null) {
-                                Text(error ?: "", color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(16.dp))
-                            } else {
-                                CircularProgressIndicator()
-                            }
-                        }
+                        ReportPreviewPlaceholder(error = error, onRetry = { scope.launch { refresh() } })
                     }
                 }
             }
@@ -168,20 +161,53 @@ fun UsageReportScreen(navController: NavController) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(innerPadding),
             ) {
-                ReportQrContent(
-                    qrBitmap = qrBitmap,
-                    loading = loading,
-                    error = error,
-                    qrSize = 260.dp,
-                    onShare = { shareReport(context, report) },
-                    onShowData = { showData = true },
-                    onRefresh = { scope.launch { refresh() } },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "扫码分享报告",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { qrExpanded = !qrExpanded }) {
+                        Text(if (qrExpanded) "收起二维码" else "展开二维码")
+                    }
+                }
+                if (qrExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ReportQrContent(
+                            qrBitmap = qrBitmap,
+                            loading = loading,
+                            error = error,
+                            qrSize = 220.dp,
+                            onShare = { shareReport(context, report) },
+                            onShowData = { showData = true },
+                            onRefresh = { scope.launch { refresh() } },
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val url = report?.shareUrl
+                    if (url != null) {
+                        ReportPreviewPanel(url = url, title = "观影报告", horizontalPadding = 0.dp)
+                    } else {
+                        ReportPreviewPlaceholder(error = error, onRetry = { scope.launch { refresh() } })
+                    }
+                }
             }
         }
     }
@@ -200,7 +226,7 @@ fun UsageReportScreen(navController: NavController) {
     }
 }
 
-/** 左侧（手机为全部）内容：标题 + 二维码 + 操作按钮 + 说明。 */
+/** 二维码面板内容：标题 + 二维码 + 操作按钮 + 说明（平板左侧常驻，手机可展开）。 */
 @Composable
 private fun ReportQrContent(
     qrBitmap: Bitmap?,
@@ -250,7 +276,7 @@ private fun ReportQrContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Image(
@@ -293,9 +319,33 @@ private fun ReportQrContent(
     }
 }
 
-/** 平板右侧：内嵌 WebView 直接打开报告链接，带加载进度与刷新/浏览器打开操作。 */
+/** 报告尚未生成或生成失败时的占位（加载中 / 错误）。 */
 @Composable
-private fun ReportPreviewPanel(url: String) {
+private fun ReportPreviewPlaceholder(error: String?, onRetry: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (error != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(16.dp),
+            ) {
+                Text(error, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onRetry) { Text("重试") }
+            }
+        } else {
+            CircularProgressIndicator()
+        }
+    }
+}
+
+/** 内嵌 WebView 直接打开报告链接，带加载进度与刷新/浏览器打开操作。 */
+@Composable
+private fun ReportPreviewPanel(
+    url: String,
+    title: String = "报告预览",
+    horizontalPadding: Dp = 12.dp,
+) {
     val context = LocalContext.current
     var progress by remember { mutableStateOf(0) }
 
@@ -334,7 +384,7 @@ private fun ReportPreviewPanel(url: String) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "报告预览",
+                text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
@@ -353,7 +403,8 @@ private fun ReportPreviewPanel(url: String) {
             )
         }
         Card(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 8.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White),
         ) {
             AndroidView(

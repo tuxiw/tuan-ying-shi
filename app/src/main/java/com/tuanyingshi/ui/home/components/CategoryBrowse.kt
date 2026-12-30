@@ -77,11 +77,27 @@ import com.tuanyingshi.data.remote.backend.FilterOptionsVO
 import com.tuanyingshi.data.remote.girigiri.GirigiriApi
 import com.tuanyingshi.data.remote.girigiri.GirigiriFilterOptions
 import androidx.compose.runtime.snapshotFlow
+import java.util.Calendar
 
 // ── 筛选数据 ──────────────────────────────────────────────
 
 /** 单个筛选选项：展示文案 + 实际提交给接口的 value（空串代表「全部」）。 */
 private data class FilterOption(val label: String, val value: String)
+
+/**
+ * 保证任意来源（站点 API / 后端 / 本地兜底）的筛选项首项都是「全部」（value 为空串）：
+ * 部分资源的筛选接口只返回具体选项，缺少重置项，会导致选中后无法取消筛选。
+ * 同时剔除接口自带的「全部 / 不限」等伪选项与重复值。
+ */
+private fun List<FilterOption>.withAllOption(): List<FilterOption> {
+    val rest = filter {
+        it.value.isNotBlank() &&
+            it.value != "全部" &&
+            it.label.trim() != "全部" &&
+            !it.label.trim().startsWith("全部")
+    }.distinctBy { it.value }
+    return listOf(FilterOption("全部", "")) + rest
+}
 
 /** 题材（本地兜底，首项为「全部」）。标签文案即接口 tag 取值。 */
 private val genreOptionsFallback = listOf(
@@ -100,9 +116,12 @@ private val genreOptionsFallback = listOf(
     FilterOption("偶像", "偶像"), FilterOption("乙女", "乙女"), FilterOption("职场", "职场"),
 )
 
-/** 年份（本地兜底，首项为「全部」）。 */
-private val yearOptionsFallback = listOf(FilterOption("全部", "")) +
-    (2026 downTo 1980).map { FilterOption(it.toString(), it.toString()) }
+/** 年份（本地兜底，首项为「全部」；上限取当前年份次年，覆盖跨年新番并随年份自动滚动）。 */
+private val yearOptionsFallback: List<FilterOption> by lazy {
+    val maxYear = Calendar.getInstance().get(Calendar.YEAR) + 1
+    listOf(FilterOption("全部", "")) +
+        (maxYear downTo 1980).map { FilterOption(it.toString(), it.toString()) }
+}
 
 /** 排序（本地兜底，首项为「全部」= 更新时间）。 */
 private val sortOptionsFallback = listOf(
@@ -186,32 +205,34 @@ fun CategoryBrowse(
     }
 
     val genreOptions: List<FilterOption> = remember(backendOptions, girigiriOptions) {
-        girigiriOptions?.classes?.takeIf { it.isNotEmpty() }
+        (girigiriOptions?.classes?.takeIf { it.isNotEmpty() }
             ?.map { FilterOption(it, it) }
             ?: backendOptions?.genres?.takeIf { it.isNotEmpty() }
                 ?.map { FilterOption(it.label ?: it.value ?: "全部", it.value ?: "") }
-            ?: genreOptionsFallback
+            ?: genreOptionsFallback).withAllOption()
     }
     val yearOptions: List<FilterOption> = remember(backendOptions, girigiriOptions) {
-        girigiriOptions?.years?.takeIf { it.isNotEmpty() }
+        (girigiriOptions?.years?.takeIf { it.isNotEmpty() }
             ?.map { FilterOption(it, it) }
             ?: backendOptions?.years?.takeIf { it.isNotEmpty() }
                 ?.map { FilterOption(it.label ?: it.value ?: "", it.value ?: "") }
-            ?: yearOptionsFallback
+            ?: yearOptionsFallback).withAllOption()
     }
     val sortOptions: List<FilterOption> = remember(backendOptions) {
-        backendOptions?.orders?.takeIf { it.isNotEmpty() }
+        (backendOptions?.orders?.takeIf { it.isNotEmpty() }
             ?.map { FilterOption(it.label ?: it.value ?: "", it.value ?: "") }
-            ?: sortOptionsFallback
+            ?: sortOptionsFallback).withAllOption()
     }
     // 地区 / 状态：仅后端接口提供，本地兜底为空（即不展示这些筛选行）。
     // 说明：原生「类型」（TV番组/剧场番组）已由顶部页签表达，筛选面板不再重复提供，避免自相矛盾。
     val regionOptions: List<FilterOption> = remember(backendOptions) {
         backendOptions?.regions?.map { FilterOption(it.label ?: it.value ?: "", it.value ?: "") }
+            .orEmpty().takeIf { it.isNotEmpty() }?.withAllOption()
             ?: emptyList()
     }
     val statusOptions: List<FilterOption> = remember(backendOptions) {
         backendOptions?.statuses?.map { FilterOption(it.label ?: it.value ?: "", it.value ?: "") }
+            .orEmpty().takeIf { it.isNotEmpty() }?.withAllOption()
             ?: emptyList()
     }
 
@@ -288,11 +309,13 @@ fun CategoryBrowse(
                     selectedYear = it
                     if (persistFilter) CategoryFilterState.year.value = it
                 })
-                if (isBackend) {
+                if (isBackend && regionOptions.isNotEmpty()) {
                     FilterRow(label = "地区", options = regionOptions, selected = selectedRegion, onSelected = {
                         selectedRegion = it
                         if (persistFilter) CategoryFilterState.region.value = it
                     })
+                }
+                if (isBackend && statusOptions.isNotEmpty()) {
                     FilterRow(label = "状态", options = statusOptions, selected = selectedStatus, onSelected = {
                         selectedStatus = it
                         if (persistFilter) CategoryFilterState.status.value = it

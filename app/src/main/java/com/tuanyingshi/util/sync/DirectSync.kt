@@ -292,7 +292,9 @@ object DirectSync {
                     sendText(sock, 404, "text/plain", "not found")
                     return
                 }
-                val file = File(resolveDownloadDir(context), ent.saveName)
+                val file = File(ent.savePath, ent.saveName).let {
+                    if (it.exists()) it else File(resolveDownloadDir(context), ent.saveName)
+                }
                 if (!file.exists()) {
                     sendText(sock, 404, "text/plain", "file missing")
                     return

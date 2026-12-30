@@ -22,6 +22,9 @@ enum class SourceQueryStatus {
     /** 命中验证页，需要用户先处理验证（Cloudflare 等）。 */
     NeedsVerify,
 
+    /** 命中验证页，按「跳过需要验证的播放资源」设置直接跳过（不弹验证、不额外探测）。 */
+    SkippedVerify,
+
     /** 提前结束扫描时被跳过（已有可用数据，剩余源不再查询）。 */
     Stopped,
 }

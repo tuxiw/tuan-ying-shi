@@ -2,6 +2,7 @@ package com.tuanyingshi.util
 
 import android.content.Context
 import com.tuanyingshi.TuanyingApp
+import com.tuanyingshi.util.source_rule.SourceCandidateProvider
 import com.tuanyingshi.videoplayer.LoopMode
 import com.tuanyingshi.videoplayer.kernel.PlayerKernel
 import com.tuanyingshi.videoplayer.kernel.applyDecoderConfig
@@ -17,6 +18,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * - [autoNextEpisode]：当前集播放完成后是否自动切换到下一集（连播）。默认 true（开启）。
  * - [autoSwitchOnFail]：无法播放（链接不可播放 / 解析失败 / 播放报错）时，是否自动尝试切换
  *   线路（同一源内的其它线路）或换源（其它 CSS 源）。默认 false（关闭，交由用户手动选择）。
+ * - [skipNeedsVerify]：播放资源换源 / 自动匹配时，命中验证页（Cloudflare 过盾、验证码等）的源
+ *   是否直接跳过，不弹验证、不等待、不额外探测。默认 true（开启，保证换源加载速度）。
+ *   设置页主动执行的「验证资源」不受此开关影响，验证通过后 Cookie 复用，后续自然无需跳过。
  * - [danmakuDefaultOn]：进入播放页时弹幕是否默认开启。默认 false（关闭，需手动点开）。
  * - [autoFullscreen]：进入播放页时是否自动进入全屏播放（手机端，平板端由 [autoFullscreenTablet] 控制）。默认 false（关闭，仅横屏时全屏）。
  * - [autoFullscreenTablet]：平板端进入播放页时是否自动进入全屏播放。默认 true（开启，平板大屏更适合直接全屏）。
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 object PlaybackPrefs {
     private const val KEY_AUTO_NEXT = "playback_auto_next"
     private const val KEY_AUTO_SWITCH_FAIL = "playback_auto_switch_fail"
+    private const val KEY_SKIP_NEEDS_VERIFY = "playback_skip_needs_verify"
     private const val KEY_DANMAKU_DEFAULT_ON = "playback_danmaku_default_on"
     private const val KEY_AUTO_FULLSCREEN = "playback_auto_fullscreen"
     private const val KEY_AUTO_FULLSCREEN_TABLET = "playback_auto_fullscreen_tablet"
@@ -59,6 +64,9 @@ object PlaybackPrefs {
 
     private val _autoSwitchOnFail = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SWITCH_FAIL, false))
     val autoSwitchOnFail: StateFlow<Boolean> = _autoSwitchOnFail.asStateFlow()
+
+    private val _skipNeedsVerify = MutableStateFlow(prefs.getBoolean(KEY_SKIP_NEEDS_VERIFY, true))
+    val skipNeedsVerify: StateFlow<Boolean> = _skipNeedsVerify.asStateFlow()
 
     private val _danmakuDefaultOn = MutableStateFlow(prefs.getBoolean(KEY_DANMAKU_DEFAULT_ON, false))
     val danmakuDefaultOn: StateFlow<Boolean> = _danmakuDefaultOn.asStateFlow()
@@ -133,6 +141,16 @@ object PlaybackPrefs {
     fun setAutoSwitchOnFail(value: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_SWITCH_FAIL, value).apply()
         _autoSwitchOnFail.value = value
+    }
+
+    /** 同步读取（供换源 / 匹配链路判断是否跳过需要验证的播放资源）。 */
+    fun isSkipNeedsVerify(): Boolean = _skipNeedsVerify.value
+
+    fun setSkipNeedsVerify(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SKIP_NEEDS_VERIFY, value).apply()
+        _skipNeedsVerify.value = value
+        // 策略变化会改变扫描结果与状态，清空候选缓存使下次打开立即按新策略重扫
+        SourceCandidateProvider.invalidateAll()
     }
 
     /** 同步读取（供播放页初始化弹幕默认开关）。 */
@@ -236,7 +254,7 @@ object PlaybackPrefs {
     fun resetAll() {
         val editor = prefs.edit()
         listOf(
-            KEY_AUTO_NEXT, KEY_AUTO_SWITCH_FAIL, KEY_DANMAKU_DEFAULT_ON,
+            KEY_AUTO_NEXT, KEY_AUTO_SWITCH_FAIL, KEY_SKIP_NEEDS_VERIFY, KEY_DANMAKU_DEFAULT_ON,
             KEY_AUTO_FULLSCREEN, KEY_AUTO_FULLSCREEN_TABLET,
             KEY_BACKGROUND_PLAY, KEY_AUTO_RESUME, KEY_FORCE_HLS_AD_FILTER,
             KEY_DISABLE_ANIMATIONS, KEY_INCOGNITO_MODE,
@@ -249,7 +267,9 @@ object PlaybackPrefs {
 
         _autoNextEpisode.value = true
         _autoSwitchOnFail.value = false
+        _skipNeedsVerify.value = true
         _danmakuDefaultOn.value = false
+        SourceCandidateProvider.invalidateAll()
         _autoFullscreen.value = false
         _autoFullscreenTablet.value = true
         _backgroundPlayEnabled.value = false

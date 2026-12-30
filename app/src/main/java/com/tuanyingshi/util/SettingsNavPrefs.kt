@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * 设置页导航偏好：控制「从二级页面返回后，设置页停在哪」。
  *
- * - [resetToDefaultOnReturn]：true = 每次从二级页面（数据源管理 / 规则编辑器 / 登录页 等）
+ * - [resetToDefaultOnReturn]：true = 每次从二级页面（播放资源管理 / 番剧信息管理 / 规则编辑器 / 登录页 等）
  *   返回设置页时重置到默认「通用」分区；false（默认）= 保持返回前选中的设置分区。
  * - [lastSection]：平板双栏布局左菜单上次选中的分区 id（关闭重置时用于恢复位置）。
  *   仅在分区当前可见时才会被恢复（后端模式隐藏数据源/弹幕源、未解锁调试、未登录账号管理

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import coil.compose.AsyncImagePainter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -126,12 +131,13 @@ fun LoadingIndicator(
 fun EpisodesLoading(
     text: String,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 16.dp,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp),
         ) {
             LoadingAnimation(size = 32.dp)
             Text(
@@ -143,7 +149,7 @@ fun EpisodesLoading(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             repeat(4) {
@@ -157,7 +163,7 @@ fun EpisodesLoading(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             repeat(4) {
@@ -170,57 +176,146 @@ fun EpisodesLoading(
     }
 }
 
-/** 详情/播放页信息面板骨架：封面 + 标题 + 元信息 + 选集占位。用于元数据尚未到达时的「先进页面」占位。 */
+/**
+ * 详情/播放页信息面板骨架：与详情页真实布局一致的加载占位。
+ * 平板采用限宽居中 + 38/62 双栏（左封面 / 播放 / 元信息 / 标签，右简介 / 资源 / 操作 / 选集），
+ * 手机保持单栏竖滑，避免骨架与实内容切换时跳版。
+ */
 @Composable
 fun DetailInfoSkeleton(
     modifier: Modifier = Modifier,
     tablet: Boolean = false,
 ) {
     if (tablet) {
-        Row(modifier.fillMaxSize()) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
-                    .weight(0.38f)
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .fillMaxSize()
+                    .widthIn(max = maxContentWidth)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                ShimmerBlock(modifier = Modifier.fillMaxWidth().height(280.dp), shape = RoundedCornerShape(16.dp))
-                Spacer(Modifier.height(20.dp))
-                ShimmerBlock(modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(8.dp))
-            }
-            Column(modifier = Modifier.weight(0.62f).padding(20.dp)) {
-                ShimmerBlock(modifier = Modifier.fillMaxWidth(0.7f).height(28.dp))
-                Spacer(Modifier.height(12.dp))
-                ShimmerBlock(modifier = Modifier.fillMaxWidth(0.4f).height(18.dp))
-                Spacer(Modifier.height(16.dp))
-                ShimmerBlock(modifier = Modifier.fillMaxWidth().height(120.dp))
-                Spacer(Modifier.height(20.dp))
-                ShimmerBlock(modifier = Modifier.fillMaxWidth(0.3f).height(20.dp))
-                Spacer(Modifier.height(10.dp))
-                repeat(3) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        repeat(4) {
-                            ShimmerBlock(modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(8.dp))
+                // 氛围背景 + 年份/类型/状态标签占位
+                ShimmerBlock(
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                    shape = RoundedCornerShape(0.dp),
+                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    repeat(3) {
+                        ShimmerBlock(
+                            modifier = Modifier.width(if (it == 0) 64.dp else 52.dp).height(22.dp),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    // 左栏 38%：封面 + 播放按钮 + 元信息 + 标签
+                    Column(modifier = Modifier.weight(0.38f)) {
+                        ShimmerBlock(
+                            modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth().height(42.dp), shape = RoundedCornerShape(8.dp))
+                        Spacer(Modifier.height(6.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth().height(36.dp), shape = RoundedCornerShape(8.dp))
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            repeat(4) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    ShimmerBlock(modifier = Modifier.fillMaxWidth().height(12.dp))
+                                    Spacer(Modifier.height(4.dp))
+                                    ShimmerBlock(modifier = Modifier.fillMaxWidth().height(16.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth(0.4f).height(16.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(3) {
+                                ShimmerBlock(
+                                    modifier = Modifier.width(52.dp).height(24.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    // 右栏 62%：简介 + 播放资源 + 操作栏 + 选集
+                    Column(modifier = Modifier.weight(0.62f)) {
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth(0.2f).height(18.dp))
+                        Spacer(Modifier.height(10.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth().height(96.dp))
+                        Spacer(Modifier.height(16.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(12.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            repeat(5) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    ShimmerBlock(modifier = Modifier.size(24.dp), shape = RoundedCornerShape(6.dp))
+                                    Spacer(Modifier.height(4.dp))
+                                    ShimmerBlock(modifier = Modifier.fillMaxWidth(0.7f).height(12.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        ShimmerBlock(modifier = Modifier.fillMaxWidth(0.2f).height(20.dp))
+                        Spacer(Modifier.height(12.dp))
+                        repeat(3) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                repeat(4) {
+                                    ShimmerBlock(
+                                        modifier = Modifier.weight(1f).height(46.dp),
+                                        shape = RoundedCornerShape(22.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
                 }
             }
         }
     } else {
         Column(modifier.fillMaxWidth()) {
-            ShimmerBlock(modifier = Modifier.fillMaxWidth().height(220.dp))
-            Spacer(Modifier.height(16.dp))
-            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.8f).height(26.dp).padding(horizontal = 16.dp))
-            Spacer(Modifier.height(12.dp))
-            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.6f).height(16.dp).padding(horizontal = 16.dp))
-            Spacer(Modifier.height(16.dp))
-            ShimmerBlock(modifier = Modifier.fillMaxWidth().height(120.dp).padding(horizontal = 16.dp))
+            // 顶部标题 + 标签骨架
+            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.75f).height(24.dp).padding(horizontal = 16.dp))
+            Spacer(Modifier.height(8.dp))
+            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.45f).height(16.dp).padding(horizontal = 16.dp))
+            Spacer(Modifier.height(14.dp))
+            // 左图右信息骨架（与详情页实际布局一致）
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.width(112.dp)) {
+                    ShimmerBlock(modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f), shape = RoundedCornerShape(12.dp))
+                    Spacer(Modifier.height(10.dp))
+                    ShimmerBlock(modifier = Modifier.fillMaxWidth().height(100.dp), shape = RoundedCornerShape(12.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    ShimmerBlock(modifier = Modifier.fillMaxWidth(0.25f).height(16.dp))
+                    Spacer(Modifier.height(8.dp))
+                    ShimmerBlock(modifier = Modifier.fillMaxWidth().height(100.dp))
+                    Spacer(Modifier.height(12.dp))
+                    ShimmerBlock(modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(12.dp))
+                }
+            }
             Spacer(Modifier.height(20.dp))
-            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.3f).height(20.dp).padding(horizontal = 16.dp))
+            ShimmerBlock(modifier = Modifier.fillMaxWidth(0.25f).height(20.dp).padding(horizontal = 16.dp))
             Spacer(Modifier.height(10.dp))
             repeat(2) {
                 Row(

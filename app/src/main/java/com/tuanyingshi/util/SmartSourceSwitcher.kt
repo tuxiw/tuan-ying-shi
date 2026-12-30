@@ -90,7 +90,6 @@ object SmartSourceSwitcher {
                 "builtin_cycani" -> if (type == NetworkType.CELLULAR) 5 else 0
                 "builtin_silisili" -> if (type == NetworkType.CELLULAR) 0 else 1
                 "builtin_girigiri" -> 2
-                SourceHolder.EXTERNAL_CSS_SOURCE_ID -> 3
                 else -> 4
             }
         }
@@ -131,7 +130,6 @@ object SmartSourceSwitcher {
             when (rs.id) {
                 "builtin_silisili" -> 0
                 "builtin_girigiri" -> 1
-                SourceHolder.EXTERNAL_CSS_SOURCE_ID -> 2
                 "builtin_cycani" -> 3
                 else -> 4
             }

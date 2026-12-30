@@ -1,10 +1,12 @@
 package com.tuanyingshi.util.source_rule
 
+import com.tuanyingshi.domain.model.Episode
 import com.tuanyingshi.domain.model.SourceCandidate
 import com.tuanyingshi.domain.model.SourceQueryState
 import com.tuanyingshi.domain.model.SourceQueryStatus
 import com.tuanyingshi.util.AppLog
 import com.tuanyingshi.util.AppLogCategory
+import com.tuanyingshi.util.PlaybackPrefs
 import com.tuanyingshi.util.RuleLookupPrefs
 import com.tuanyingshi.util.log
 import kotlinx.coroutines.CancellationException
@@ -33,7 +35,10 @@ private const val LOG_TAG = "SourceCandidate"
  * 在同一部番的不同 CSS 源之间切换并挑选线路。
  */
 object SourceCandidateProvider {
-    private val cache = ConcurrentHashMap<String, Cached>()
+    /** 缓存与去重键：同标题但不同别名（「编辑查询请求」）的查询结果不同，必须分开缓存。 */
+    private data class CacheKey(val title: String, val aliases: List<String>)
+
+    private val cache = ConcurrentHashMap<CacheKey, Cached>()
     private data class Cached(
         val value: List<SourceCandidate>,
         val states: List<SourceQueryState>,
@@ -41,17 +46,17 @@ object SourceCandidateProvider {
         val total: Int,
     )
 
-    /** 同标题查询去重：查询进行中再次打开选择器，等待复用同一次查询而非并发重查。 */
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    /** 同键查询去重：查询进行中再次打开选择器，等待复用同一次查询而非并发重查。 */
+    private val locks = ConcurrentHashMap<CacheKey, Mutex>()
 
     /**
      * 缓存策略：**进程内长期有效**（同一标题不重复搜索；「切换番剧」= 标题变化 = 自然重新搜索）。
      * 仅在用户主动刷新（刷新按钮 / 编辑查询请求）时通过 [invalidate] 失效。
      */
     /** 单源搜索+详情+取线路的超时（避免某个慢源/卡死的 WebView 拖垮整个选择器）。 */
-    private const val PER_SOURCE_TIMEOUT_MS = 20_000L
+    private const val PER_SOURCE_TIMEOUT_MS = 12_000L
     /** 同时并发查询的 CSS 源数量上限（避免一次性起太多 WebView 拖垮设备）。 */
-    private const val BUILD_MAX_CONCURRENCY = 6
+    private const val BUILD_MAX_CONCURRENCY = 8
 
     /**
      * 为标题构建所有可用 CSS 源候选（animeko MediaSelector 的 WEB 列）。
@@ -104,16 +109,16 @@ object SourceCandidateProvider {
             onUpdate(fallback)
             return fallback
         }
-        val lock = locks.computeIfAbsent(title) { Mutex() }
+        val keywords = (listOf(title) + aliases).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val key = CacheKey(keywords.first(), keywords.drop(1))
+        val lock = locks.computeIfAbsent(key) { Mutex() }
         return lock.withLock {
             // 命中缓存：直接回放候选与查询进度，不重新搜索（同番剧重复打开选择器零开销）
-            cache[title]?.let { cached ->
+            cache[key]?.let { cached ->
                 onUpdate(cached.value)
                 onProgress(cached.states, cached.queried, cached.total)
                 return@withLock cached.value
             }
-
-            val keywords = (listOf(title) + aliases).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
         // 当前源优先放入：详情/播放页已加载成功，是「确定可用」的源
         val collected = mutableListOf<SourceCandidate>()
@@ -193,17 +198,24 @@ object SourceCandidateProvider {
                             if (stopWhenEnough && enoughData()) return@withPermit
                             try {
                                 withTimeout(PER_SOURCE_TIMEOUT_MS) {
-                                    val entry = RuleExecutor.searchSubjects(rule, keywords)
-                                        .firstOrNull { it.title.isNotBlank() }
+                                    val entry = RuleExecutor.searchBestSubject(rule, keywords)
                                     if (entry == null) {
-                                        "buildFor: [${rule.name}] 搜索无结果".log(LOG_TAG, "buildFor")
-                                        markUnreachable(rule, ::setState, SourceQueryStatus.Empty)
+                                        if (RuleExecutor.consumeVerificationSkip(rule.id)) {
+                                            setState(rule.id) { it.copy(status = SourceQueryStatus.SkippedVerify) }
+                                        } else {
+                                            "buildFor: [${rule.name}] 搜索无结果".log(LOG_TAG, "buildFor")
+                                            markUnreachable(rule, ::setState, SourceQueryStatus.Empty)
+                                        }
                                         return@withTimeout
                                     }
                                     val bean = RuleExecutor.getAnimeDetail(rule, entry.url)
                                     if (bean == null || bean.title.isBlank()) {
-                                        "buildFor: [${rule.name}] 详情为空/标题为空，跳过".log(LOG_TAG, "buildFor")
-                                        markUnreachable(rule, ::setState, SourceQueryStatus.Failed)
+                                        if (RuleExecutor.consumeVerificationSkip(rule.id)) {
+                                            setState(rule.id) { it.copy(status = SourceQueryStatus.SkippedVerify) }
+                                        } else {
+                                            "buildFor: [${rule.name}] 详情为空/标题为空，跳过".log(LOG_TAG, "buildFor")
+                                            markUnreachable(rule, ::setState, SourceQueryStatus.Failed)
+                                        }
                                         return@withTimeout
                                     }
                                     val detail = bean.toAnimeDetail()
@@ -240,11 +252,19 @@ object SourceCandidateProvider {
                                     "buildFor: [${rule.name}] +1 线路=${detail.channels.size}".log(LOG_TAG, "buildFor")
                                 }
                             } catch (e: Exception) {
-                                "buildFor: [${rule.name}] 异常>${e.message}".log(LOG_TAG, "buildFor")
-                                markUnreachable(rule, ::setState, SourceQueryStatus.Failed)
+                                if (RuleExecutor.consumeVerificationSkip(rule.id)) {
+                                    "buildFor: [${rule.name}] 需验证，按设置直接跳过".log(LOG_TAG, "buildFor")
+                                    setState(rule.id) { it.copy(status = SourceQueryStatus.SkippedVerify) }
+                                } else {
+                                    "buildFor: [${rule.name}] 异常>${e.message}".log(LOG_TAG, "buildFor")
+                                    markUnreachable(rule, ::setState, SourceQueryStatus.Failed)
+                                }
                             } finally {
-                                queried++
-                                report()
+                                // 与状态快照同锁更新，避免并发协程自增丢失 / 进度与状态错位
+                                dataLock.withLock {
+                                    queried++
+                                    report()
+                                }
                                 // 有数据即提前结束：取消其余在途查询
                                 if (stopWhenEnough && enoughData()) parentScope.cancel()
                             }
@@ -254,23 +274,23 @@ object SourceCandidateProvider {
             }
         } catch (_: CancellationException) {
             // 提前结束：把仍在「查询中/未查」的源标记为「已停止」，避免 UI 永久转圈
-            queried = total
             dataLock.withLock {
+                queried = total
                 states.forEachIndexed { i, s ->
                     if (s.status == SourceQueryStatus.Querying || s.status == SourceQueryStatus.Pending) {
                         states[i] = s.copy(status = SourceQueryStatus.Stopped)
                     }
                 }
+                report()
             }
-            report()
         }
 
         // 按 animeko MediaSourceTier 排序：tier 小者优先（与设置页顺序一致）
         val sorted = collected.sortedBy { tiers[it.sourceId] ?: Int.MAX_VALUE }
         // 空结果不缓存：可能是规则未就绪 / 网络异常导致的偶发空查，
         // 缓住会让选择器永远「秒空」；下次打开重新查询。
-        if (sorted.isNotEmpty()) {
-            cache[title] = Cached(sorted, states.toList(), total, total)
+        if (sorted.isNotEmpty() && locks[key] === lock) {
+            cache[key] = Cached(sorted, states.toList(), total, total)
         }
         onUpdate(sorted)
         onProgress(states.toList(), total, total)
@@ -289,7 +309,8 @@ object SourceCandidateProvider {
         setState: suspend (String, (SourceQueryState) -> SourceQueryState) -> Unit,
         fallback: SourceQueryStatus,
     ) {
-        val status = if (rule.antiCrawler.enabled &&
+        // 开启跳过验证时不再为该源发一次「探测验证页」请求（省一次完整网络往返）
+        val status = if (!PlaybackPrefs.isSkipNeedsVerify() && rule.antiCrawler.enabled &&
             runCatching { ResourceVerifyChecker.needsVerification(rule) }.getOrDefault(false)
         ) {
             SourceQueryStatus.NeedsVerify
@@ -299,14 +320,44 @@ object SourceCandidateProvider {
         setState(rule.id) { it.copy(status = status) }
     }
 
-    /** 主动失效某个标题的缓存（切源成功后调用，保证下次打开看到最新线路）。 */
+    /**
+     * 主动失效某个标题的缓存（强制刷新 / 编辑查询请求 / 切源成功后调用）。
+     * 同时移除该标题下的别名缓存与去重锁，避免旧查询完成后把结果写回缓存。
+     */
     fun invalidate(title: String) {
-        cache.remove(title)
+        val normalized = title.trim()
+        cache.keys.removeIf { it.title == normalized }
+        locks.keys.removeIf { it.title == normalized }
     }
 
-    /** 清空全部候选缓存（切换数据源 / 修改「自动查找规则资源」开关时调用）。 */
+    /** 清空全部候选缓存（切换播放资源 / 修改「自动查找规则资源」开关时调用）。 */
     fun invalidateAll() {
         cache.clear()
+        locks.clear()
+    }
+
+    /**
+     * 构建「当前已加载源」兜底候选，供详情页 / 播放页换源选择器共用。
+     * 仅当 [sourceId] 非空且 [channels] 有选集时返回候选，保证选择器至少有 1 个可用源。
+     */
+    fun currentCandidate(
+        sourceId: String,
+        sourceName: String,
+        iconUrl: String,
+        channels: Map<Int, List<Episode>>,
+        channelNames: List<String>,
+        animeTitle: String,
+        detailUrl: String = "",
+    ): SourceCandidate? = sourceId.takeIf { it.isNotBlank() && channels.isNotEmpty() }?.let {
+        SourceCandidate(
+            sourceId = it,
+            sourceName = sourceName,
+            iconUrl = iconUrl,
+            channels = channels,
+            channelNames = channelNames,
+            detailUrl = detailUrl,
+            animeTitle = animeTitle,
+        )
     }
 
     /**
@@ -332,11 +383,11 @@ object SourceCandidateProvider {
 
     /**
      * TCP 连接计时（ms）：建立到 host:port 的 TCP 握手耗时，作为「线路延迟」的近似指标。
-     * 不依赖 TLS/HTTP 应用层，对 Cloudflare 等反爬站点也能反映真实网络往返；3s 超时。
+     * 不依赖 TLS/HTTP 应用层，对 Cloudflare 等反爬站点也能反映真实网络往返；1.5s 超时。
      */
     private suspend fun measureLatency(host: String, port: Int): Long? = runCatching {
         val start = System.nanoTime()
-        Socket().use { sock -> sock.connect(InetSocketAddress(host, port), 3000) }
+        Socket().use { sock -> sock.connect(InetSocketAddress(host, port), 1500) }
         (System.nanoTime() - start) / 1_000_000L
     }.getOrNull()
 }

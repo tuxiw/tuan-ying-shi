@@ -28,16 +28,20 @@ object SmartSourcePrefs {
     private val _enabled = MutableStateFlow(prefs.getBoolean(KEY_ENABLED, true))
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    private val _wifiSourceId = MutableStateFlow(prefs.getString(KEY_WIFI, null))
+    /** 旧版本智能切源可能绑定到已移除的「弹弹play」聚合虚拟源，读取时视为「自动选择」。 */
+    private fun readBoundSourceId(key: String): String? =
+        prefs.getString(key, null)?.takeUnless { it == SourceHolder.LEGACY_EXTERNAL_CSS_SOURCE_ID }
+
+    private val _wifiSourceId = MutableStateFlow(readBoundSourceId(KEY_WIFI))
     val wifiSourceId: StateFlow<String?> = _wifiSourceId.asStateFlow()
 
-    private val _cellularSourceId = MutableStateFlow(prefs.getString(KEY_CELLULAR, null))
+    private val _cellularSourceId = MutableStateFlow(readBoundSourceId(KEY_CELLULAR))
     val cellularSourceId: StateFlow<String?> = _cellularSourceId.asStateFlow()
 
-    private val _ethernetSourceId = MutableStateFlow(prefs.getString(KEY_ETHERNET, null))
+    private val _ethernetSourceId = MutableStateFlow(readBoundSourceId(KEY_ETHERNET))
     val ethernetSourceId: StateFlow<String?> = _ethernetSourceId.asStateFlow()
 
-    private val _offlineSourceId = MutableStateFlow(prefs.getString(KEY_OFFLINE, null))
+    private val _offlineSourceId = MutableStateFlow(readBoundSourceId(KEY_OFFLINE))
     val offlineSourceId: StateFlow<String?> = _offlineSourceId.asStateFlow()
 
     /** 同步读取总开关状态（供非 Compose 调用）。 */

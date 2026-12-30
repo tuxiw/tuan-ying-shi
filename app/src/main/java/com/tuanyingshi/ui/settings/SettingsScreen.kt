@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
@@ -296,7 +297,7 @@ private fun SettingsListScreen(navController: NavController) {
             ),
         )),
         // 后端模式入口始终可见（便于随时开启 / 关闭）；开启后端模式后，
-        // 本地数据源 / 弹幕源切换被禁用，入口隐藏（见 SourceHolder / BackendPrefs）。
+        // 本地播放资源 / 番剧信息 / 弹幕源切换被禁用，入口隐藏（见 SourceHolder / BackendPrefs）。
         SettingGroup("数据", buildList {
             add(
                 SettingEntry(
@@ -318,10 +319,19 @@ private fun SettingsListScreen(navController: NavController) {
                 add(
                     SettingEntry(
                         key = "data",
-                        title = "数据源管理",
+                        title = "播放资源管理",
                         icon = Icons.Filled.Info,
-                        keywords = "数据源 源 规则 解析 source",
+                        keywords = "播放资源 数据源 源 规则 解析 source",
                         onClick = { navController.navigate(Screen.DataSource.route) },
+                    ),
+                )
+                add(
+                    SettingEntry(
+                        key = "anime_info",
+                        title = "番剧信息管理",
+                        icon = Icons.Filled.Movie,
+                        keywords = "番剧 信息 首页 排行榜 排期表 详情 搜索 弹弹play anime info",
+                        onClick = { navController.navigate(Screen.AnimeInfo.route) },
                     ),
                 )
                 add(
@@ -503,7 +513,7 @@ private fun SettingsListScreen(navController: NavController) {
  * 平板双栏布局进入/返回时的初始选中分区：
  * - 「返回后重置为默认选项」开启 → 恒为「通用」；
  * - 关闭 → 恢复 [SettingsNavPrefs] 记录的上次分区，但该分区当前不可见时
- *   （后端模式隐藏数据源/弹幕源、未解锁调试模式、未登录账号管理）回退「通用」。
+ *   （后端模式隐藏播放资源/番剧信息/弹幕源、未解锁调试模式、未登录账号管理）回退「通用」。
  */
 private fun initialSettingsSection(
     resetToDefaultOnReturn: Boolean,
@@ -527,6 +537,7 @@ private fun initialSettingsSection(
         add("app_log")
         if (!backendMode) {
             add("data")
+            add("anime_info")
             add("danmaku")
         }
         if (debugModeEnabled) add("debug")
@@ -556,7 +567,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
     var query by remember { mutableStateOf("") }
     // 从二级页面返回后本页会重新组合（remember 状态随之丢失）：
     // selectedId 初始值按偏好决定——开关开启 → 「通用」；关闭 → 恢复上次选中的分区
-    // （该分区当前不可见时回退「通用」，如后端模式下恢复「数据源管理」）。
+    // （该分区当前不可见时回退「通用」，如后端模式下恢复「播放资源管理」）。
     var selectedId by remember {
         mutableStateOf(
             initialSettingsSection(
@@ -615,14 +626,17 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                 selectSection("backup")
             },
         )),
-        // 后端模式入口始终可见；后端模式下禁用数据源 / 弹幕源切换，入口隐藏（见 SourceHolder / BackendPrefs）。
+        // 后端模式入口始终可见；后端模式下禁用播放资源 / 番剧信息 / 弹幕源切换，入口隐藏（见 SourceHolder / BackendPrefs）。
         SettingsMenuGroup("数据", buildList {
             add(SettingsMenuEntry("backend", "后端模式", Icons.Filled.Cloud, "服务器 模式") {
                 selectSection("backend")
             })
             if (!backendMode) {
-                add(SettingsMenuEntry("data", "数据源管理", Icons.Filled.Info, "源 规则 解析") {
+                add(SettingsMenuEntry("data", "播放资源管理", Icons.Filled.Info, "播放资源 源 规则 解析") {
                     selectSection("data")
+                })
+                add(SettingsMenuEntry("anime_info", "番剧信息管理", Icons.Filled.Movie, "番剧 信息 首页 排行 排期 详情 搜索 弹弹play") {
+                    selectSection("anime_info")
                 })
                 add(SettingsMenuEntry("danmaku", "弹幕源管理", Icons.Filled.Subtitles, "弹幕 源") {
                     selectSection("danmaku")
@@ -740,6 +754,7 @@ private fun SettingsTwoPaneScreen(navController: NavController) {
                         navController.navigate(Screen.CycaniLogin.create(pendingSourceId = pendingSourceId))
                     },
                 )
+                "anime_info" -> AnimeInfoSettingsContent(modifier = Modifier.fillMaxSize())
                 "backend" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     BackendSettingsContent(navController)
                 }

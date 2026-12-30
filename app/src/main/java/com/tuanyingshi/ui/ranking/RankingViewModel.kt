@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.tuanyingshi.domain.model.Anime
 import com.tuanyingshi.domain.repository.AnimeRepository
 import com.tuanyingshi.data.repository.ContentFilterRepository
+import com.tuanyingshi.util.AnimeInfoPrefs
 import com.tuanyingshi.util.SourceHolder
 import com.tuanyingshi.util.SourceMode
 import com.tuanyingshi.util.filterContent
@@ -55,23 +56,30 @@ class RankingViewModel @Inject constructor(
     /** 当前数据源（StateFlow），供页面在切源后触发按需刷新。 */
     val currentSourceId: StateFlow<SourceMode> = SourceHolder.sourceModeFlow
 
+    /** 番剧信息管理配置版本号；变更时即使数据源没变也要重新拉取榜单。 */
+    val infoRevision: StateFlow<Int> = AnimeInfoPrefs.revision
+
     /** 下拉刷新进行中（不覆盖已有数据，仅驱动 RefreshIndicator）。 */
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    /** 上一次已加载数据的源；用于切源后按需刷新、避免同源重复加载。 */
+    /** 上一次已加载数据的源 / 番剧信息配置版本；用于按需刷新、避免重复加载。 */
     private var loadedMode: SourceMode? = null
+    private var loadedInfoRevision: Int = AnimeInfoPrefs.revision.value
 
     init {
         loadedMode = SourceHolder.currentSourceMode
+        loadedInfoRevision = AnimeInfoPrefs.revision.value
         load()
     }
 
-    /** 仅当当前数据源与上次加载的不同时才重新拉取（供页面在 sourceMode 变化时调用）。 */
+    /** 仅当播放资源或番剧信息管理配置与上次加载的不同时才重新拉取。 */
     fun loadIfSourceChanged() {
         val current = SourceHolder.currentSourceMode
-        if (loadedMode == current) return
+        val revision = AnimeInfoPrefs.revision.value
+        if (loadedMode == current && loadedInfoRevision == revision) return
         loadedMode = current
+        loadedInfoRevision = revision
         load()
     }
 

@@ -3,24 +3,25 @@ package com.tuanyingshi.ui.detail
 import android.Manifest
 import android.os.Build
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -30,8 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -42,6 +48,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,11 +72,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -87,10 +97,10 @@ import com.tuanyingshi.ui.components.ExpandableText
 import com.tuanyingshi.ui.components.MediaSourceSheet
 import com.tuanyingshi.ui.components.EpisodeGrid
 import com.tuanyingshi.ui.components.SourceSwitchCard
-import com.tuanyingshi.ui.components.SectionTitle
-import com.tuanyingshi.ui.components.SourceIcon
 import com.tuanyingshi.ui.components.isTablet
+import com.tuanyingshi.ui.components.maxContentWidth
 import com.tuanyingshi.ui.detail.hanime1.Hanime1DetailContent
+import com.tuanyingshi.domain.model.AnimeDetail
 import com.tuanyingshi.domain.model.Episode
 import com.tuanyingshi.ui.components.LocalUserStatusRepository
 import com.tuanyingshi.ui.components.NsfwBlockedScaffold
@@ -143,6 +153,10 @@ fun DetailScreen(
             viewModel.consumeMessage()
         }
     }
+    // 「番剧信息管理」调整详情来源后，按当前番剧重新拉取详情与选集
+    val infoRevision by viewModel.infoRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(infoRevision) { viewModel.refreshIfInfoChanged() }
+
     val downloadViewModel: DownloadViewModel = hiltViewModel()
     val context = LocalContext.current
     val online by com.tuanyingshi.util.NetworkMonitor.isOnline.collectAsStateWithLifecycle()
@@ -250,282 +264,299 @@ fun DetailScreen(
             NsfwBlockedScaffold(navController = navController)
             return@Scaffold
         }
-        if (isTablet()) {
-            // 平板：参考截图，左侧封面 + 继续观看 / 已看按钮，右侧信息 + 选集网格
-            Row(
+        // 参考「霓虹紫境」详情页：顶部标题与状态标签 + 左封面右信息，播放资源 / 操作栏 / 选集通栏。
+        val tablet = isTablet()
+        val continueEpisode = lastWatched?.lastEpisodeUrl?.let { url ->
+            episodes.find { it.url == url }
+        } ?: episodes.firstOrNull()
+        var metaExpanded by remember { mutableStateOf(false) }
+
+        val playEpisode: (Episode) -> Unit = { ep ->
+            navController.navigate(Screen.Player.create(detailUrl, ep.url, currentSourceId, selectedSourceDetailUrl))
+        }
+        val markWatched: () -> Unit = {
+            scope.launch { snackbarHostState.showSnackbar("已标记为已看") }
+        }
+        val openSourceSheet: () -> Unit = {
+            viewModel.loadSourceCandidates()
+            showSourceSheet = true
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner),
+            contentAlignment = if (tablet) Alignment.TopCenter else Alignment.TopStart,
+        ) {
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(inner),
+                    .widthIn(max = maxContentWidth),
             ) {
-                // 左侧面板
-                Column(
-                    modifier = Modifier
-                        .weight(0.38f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    AsyncImage(
-                        model = anime.img,
-                        contentDescription = anime.title,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(3f / 4f)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    val continueEpisode = lastWatched?.lastEpisodeUrl?.let { url ->
-                        episodes.find { it.url == url }
-                    } ?: episodes.firstOrNull()
-                    Button(
-                        onClick = {
-                            val ep = continueEpisode ?: return@Button
-                            navController.navigate(Screen.Player.create(detailUrl, ep.url, currentSourceId, selectedSourceDetailUrl))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = continueEpisode != null,
-                    ) {
-                        Text("继续观看 ${continueEpisode?.name ?: ""}")
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("已标记为已看")
+                // 平板单屏适配：按可用高度收紧氛围背景 / 封面 / 简介行数，
+                // 「封面 + 简介 + 播放资源 + 操作栏 + 选集」整页一屏可见；
+                // 仅当标签或选集过多时才在各自区块内部滚动，不再整页上下滚动。
+                val availableHeight = maxHeight
+                val compactTablet = availableHeight < 720.dp
+
+                // 播放资源 / 操作栏 / 选集：手机通栏，平板置于右栏；两处共用同一份实现
+                val lowerSections: @Composable (Modifier) -> Unit = { sectionModifier ->
+                    Column(modifier = sectionModifier) {
+                        Spacer(Modifier.height(6.dp))
+                        SourceSwitchCard(
+                            sourceName = sourceName,
+                            iconUrl = iconUrl,
+                            onClick = openSourceSheet,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        DetailActionBar(
+                            userRating = userRating,
+                            isFavorite = isFavorite,
+                            onRating = { showRating = true },
+                            onFavorite = viewModel::toggleFavorite,
+                            onDownload = { showDownloadSheet = true },
+                            onReport = { showReport = true },
+                            onSource = openSourceSheet,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Text(
+                                "选集",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            val epCount = if (anime.totalEpisodes > 0) anime.totalEpisodes else episodes.size
+                            if (epCount > 0) {
+                                Text(
+                                    "共 $epCount 话",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("已看")
+                        }
+                        if (channels.size > 1) {
+                            ChannelTabs(
+                                names = channelNames,
+                                selected = selectedChannel,
+                                onSelect = viewModel::selectChannel,
+                                horizontalPadding = 0.dp,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (channelsLoading && episodes.isEmpty()) {
+                            // 选集（CSS 线路）后台补全中：仅此区域显示加载动画，其余元数据已真实显示
+                            EpisodesLoading(
+                                "选集加载中…",
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                horizontalPadding = 0.dp,
+                            )
+                        } else {
+                            EpisodeGrid(
+                                episodes = episodes,
+                                columns = detailColumns,
+                                // 上次看到的一集高亮（与播放页当前集高亮同款）
+                                currentEpisodeUrl = lastWatched?.lastEpisodeUrl,
+                                onPlay = playEpisode,
+                            )
+                        }
                     }
                 }
 
-                // 右侧面板
-                Column(
-                    modifier = Modifier
-                        .weight(0.62f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                ) {
-                    Text(
-                        anime.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    SourceBadge(sourceName = sourceName, iconUrl = iconUrl)
-                    Spacer(Modifier.height(12.dp))
-                    // 操作图标行
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IconButton(
-                            onClick = { showRating = true },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (userRating != null) Icons.Filled.Star else Icons.Filled.StarBorder,
-                                contentDescription = "评分",
-                                tint = if (userRating != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                if (tablet) {
+                    // 平板：限宽居中 + 38/62 双栏，左栏封面 / 播放 / 元信息 / 标签，右栏简介 / 资源 / 操作 / 选集
+                    Column(Modifier.fillMaxSize()) {
+                        // 顶部淡化封面氛围背景，标签浮在其上；紧凑横屏压低高度把空间让给选集
+                        val bannerHeight = if (compactTablet) 44.dp else 140.dp
+                        Box(Modifier.fillMaxWidth()) {
+                            AsyncImage(
+                                model = anime.img,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(bannerHeight).alpha(0.16f),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(bannerHeight)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, MaterialTheme.colorScheme.background),
+                                            startY = 30f,
+                                        ),
+                                    ),
+                            )
+                            // 标题由顶部 TopAppBar 展示，此处不再重复；仅保留年份 / 类型 / 状态标签
+                            DetailHeaderChips(
+                                anime = anime,
+                                modifier = Modifier.padding(
+                                    horizontal = 20.dp,
+                                    vertical = if (compactTablet) 6.dp else 10.dp,
+                                ),
                             )
                         }
-                        IconButton(
-                            onClick = viewModel::toggleFavorite,
-                            modifier = Modifier.size(44.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = "收藏",
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { showDownloadSheet = true },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "下载",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = { showReport = true },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Report,
-                                contentDescription = "报错",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                viewModel.loadSourceCandidates()
-                                showSourceSheet = true
-                            },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Language,
-                                contentDescription = "数据源",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Column(
+                                modifier = Modifier.weight(0.38f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                BoxWithConstraints(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    // 封面高度随可用高度收缩，宽度按 3:4 反推，不改裁切比例
+                                    val coverHeight = (availableHeight * 0.50f)
+                                        .coerceIn(130.dp, 300.dp)
+                                    val coverWidth = (coverHeight * 0.75f).coerceAtMost(maxWidth)
+                                    Box(
+                                        modifier = Modifier
+                                            .width(coverWidth)
+                                            .height(coverHeight)
+                                            .clip(RoundedCornerShape(16.dp)),
+                                    ) {
+                                        AsyncImage(
+                                            model = anime.img,
+                                            contentDescription = anime.title,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentScale = ContentScale.Crop,
+                                        )
+                                        if (continueEpisode != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(12.dp)
+                                                    .size(52.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .clickable { playEpisode(continueEpisode) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "继续观看",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(28.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                DetailPlayButtons(
+                                    continueEpisode = continueEpisode,
+                                    horizontal = true,
+                                    onPlay = playEpisode,
+                                    onMarkWatched = markWatched,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                DetailMetaStrip(anime = anime)
+                                Spacer(Modifier.height(10.dp))
+                                // 标签过多时仅在本区块内部滚动，不把整页撑出屏幕
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    DetailTagSection(anime.tags)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(0.62f)) {
+                                DetailSectionLabel("简介")
+                                ExpandableText(
+                                    text = anime.desc.ifBlank { "暂无简介" },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    collapsedMaxLines = if (compactTablet) 3 else 8,
+                                    expandLabel = "展开全文 ∨",
+                                    collapseLabel = "收起 ∧",
+                                )
+                                lowerSections(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .verticalScroll(rememberScrollState()),
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "${anime.region.label} · ${anime.type.label} · ${anime.status.label} · ${anime.year}" +
-                            if (anime.totalEpisodes > 0) " · 全${anime.totalEpisodes}集" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            "%.1f".format(anime.rating),
-                            style = MaterialTheme.typography.displayMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        StarRatingDisplay(rating = (anime.rating / 2).toInt().coerceIn(0, 5))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    ExpandableText(
-                        text = anime.desc,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(20.dp))
-                    SourceSwitchCard(
-                        sourceName = sourceName,
-                        iconUrl = iconUrl,
-                        onClick = {
-                            viewModel.loadSourceCandidates()
-                            showSourceSheet = true
-                        },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    SectionTitle("选集")
-                    if (channels.size > 1) {
-                        ChannelTabs(
-                            names = channelNames,
-                            selected = selectedChannel,
-                            onSelect = viewModel::selectChannel,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    if (channelsLoading && episodes.isEmpty()) {
-                        // 选集（CSS 线路）后台补全中：仅此区域显示加载动画，其余元数据已真实显示
-                        EpisodesLoading("选集加载中…")
-                    } else {
-                        EpisodeGrid(
-                            episodes = episodes,
-                            columns = detailColumns,
-                            // 上次看到的一集高亮（与播放页当前集高亮同款）
-                            currentEpisodeUrl = lastWatched?.lastEpisodeUrl,
-                            onPlay = { ep -> navController.navigate(Screen.Player.create(detailUrl, ep.url, currentSourceId, selectedSourceDetailUrl)) },
-                        )
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(inner)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                AsyncImage(
-                    model = anime.img,
-                    contentDescription = anime.title,
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
-                    contentScale = ContentScale.Crop,
-                )
-                Text(
-                    anime.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(16.dp),
-                )
-                Text(
-                    "${anime.region.label} · ${anime.type.label} · ${anime.status.label} · ${anime.year} · ★ ${"%.1f".format(anime.rating)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-                SourceBadge(sourceName = sourceName, iconUrl = iconUrl, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                Text(anime.tags.joinToString("  "), modifier = Modifier.padding(16.dp, 8.dp))
-
-                // 操作栏：评分 / 收藏 / 报错
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    DetailActionItem(
-                        icon = Icons.Filled.Star,
-                        label = userRating?.let { "我评 %.1f".format(it) } ?: "评分",
-                        onClick = { showRating = true },
-                    )
-                    DetailActionItem(
-                        icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        label = if (isFavorite) "已收藏" else "收藏",
-                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        onClick = viewModel::toggleFavorite,
-                    )
-                    DetailActionItem(
-                        icon = Icons.Filled.Download,
-                        label = "下载",
-                        onClick = { showDownloadSheet = true },
-                    )
-                    DetailActionItem(
-                        icon = Icons.Filled.Report,
-                        label = "报错",
-                        onClick = { showReport = true },
-                    )
-                }
-
-                ExpandableText(
-                    text = anime.desc,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-
-                SourceSwitchCard(
-                    sourceName = sourceName,
-                    iconUrl = iconUrl,
-                    onClick = {
-                        viewModel.loadSourceCandidates()
-                        showSourceSheet = true
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                SectionTitle("选集")
-                if (channels.size > 1) {
-                    ChannelTabs(
-                        names = channelNames,
-                        selected = selectedChannel,
-                        onSelect = viewModel::selectChannel,
-                    )
-                }
-                if (channelsLoading && episodes.isEmpty()) {
-                    EpisodesLoading("选集加载中…", modifier = Modifier.padding(vertical = 10.dp))
                 } else {
-                    EpisodeGrid(
-                        episodes = episodes,
-                        columns = detailColumns,
-                        // 上次看到的一集高亮（与播放页当前集高亮同款）
-                        currentEpisodeUrl = lastWatched?.lastEpisodeUrl,
-                        onPlay = { ep -> navController.navigate(Screen.Player.create(detailUrl, ep.url, currentSourceId, selectedSourceDetailUrl)) },
-                    )
+                    // 手机：左栏封面 + 概要信息卡 + 播放按钮，右栏简介 + 标签
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        // 标题由顶部 TopAppBar 展示，此处不再重复；仅保留年份 / 类型 / 状态标签
+                        DetailHeaderChips(
+                            anime = anime,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.width(112.dp)) {
+                                AsyncImage(
+                                    model = anime.img,
+                                    contentDescription = anime.title,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(3f / 4f)
+                                        .clip(RoundedCornerShape(12.dp)),
+                                    contentScale = ContentScale.Crop,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                DetailMetaCard(
+                                    anime = anime,
+                                    expanded = metaExpanded,
+                                    onToggleExpand = { metaExpanded = !metaExpanded },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                DetailPlayButtons(
+                                    continueEpisode = continueEpisode,
+                                    horizontal = false,
+                                    onPlay = playEpisode,
+                                    onMarkWatched = markWatched,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                DetailSectionLabel("简介")
+                                ExpandableText(
+                                    text = anime.desc.ifBlank { "暂无简介" },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    collapsedMaxLines = 7,
+                                    expandLabel = "展开全文 ∨",
+                                    collapseLabel = "收起 ∧",
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                DetailTagSection(anime.tags)
+                            }
+                        }
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            lowerSections(Modifier.fillMaxWidth())
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }
@@ -649,49 +680,328 @@ private fun DetailActionItem(
     label: String,
     onClick: () -> Unit,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier: Modifier = Modifier,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
-            .padding(12.dp, 8.dp),
+            .padding(4.dp, 6.dp),
     ) {
         Icon(icon, contentDescription = label, tint = tint)
         Spacer(Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
-/** 详情页「来源」行：图标 + "来源：名称"（animeko 结果始终携带 mediaSource 信息）。 */
+/** 顶部标题下方的年份 / 类型 / 状态胶囊标签（年份高亮，参考详情页设计稿）。 */
 @Composable
-private fun SourceBadge(sourceName: String, iconUrl: String, modifier: Modifier = Modifier) {
-    if (sourceName.isEmpty()) return
+private fun DetailHeaderChips(anime: AnimeDetail, modifier: Modifier = Modifier) {
     Row(
-        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        SourceIcon(iconUrl = iconUrl, size = 16.dp)
+        if (anime.year > 0) DetailMetaChip("${anime.year}年", highlighted = true)
+        DetailMetaChip(anime.type.label)
+        DetailMetaChip(anime.status.label)
+    }
+}
+
+/** 手机左栏概要信息卡：标签在左、值右对齐，「查看详细信息」可展开更多条目。 */
+@Composable
+private fun DetailMetaCard(
+    anime: AnimeDetail,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+) {
+    val rows = buildList {
+        val epCount = if (anime.totalEpisodes > 0) anime.totalEpisodes else anime.episodes.size
+        if (epCount > 0) add("话数" to "${epCount}话")
+        if (anime.rating > 0) add("评分" to "%.1f".format(anime.rating))
+        add("状态" to anime.status.label)
+        if (anime.year > 0) add("年份" to "${anime.year}年")
+        if (expanded) {
+            add("地区" to anime.region.label)
+            add("类型" to anime.type.label)
+            if (anime.latestEpisodeLabel.isNotBlank()) add("更新" to anime.latestEpisodeLabel)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            rows.forEach { (label, value) -> DetailMetaRow(label, value) }
+            Row(
+                modifier = Modifier
+                    .clickable(onClick = onToggleExpand)
+                    .padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (expanded) "收起详细信息" else "查看详细信息",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailMetaRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(34.dp),
+            maxLines = 1,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 平板右栏横向信息条：话数 / 评分 / 状态 / 年份（标签在上、数值在下）。 */
+@Composable
+private fun DetailMetaStrip(anime: AnimeDetail, modifier: Modifier = Modifier) {
+    val epCount = if (anime.totalEpisodes > 0) anime.totalEpisodes else anime.episodes.size
+    val items = listOf(
+        "话数" to if (epCount > 0) "${epCount}话" else "-",
+        "评分" to if (anime.rating > 0) "%.1f".format(anime.rating) else "-",
+        "状态" to anime.status.label,
+        "年份" to if (anime.year > 0) "${anime.year}年" else "-",
+    )
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items.forEach { (label, value) ->
+            Column(Modifier.weight(1f)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 继续观看 / 已看按钮组：手机竖排于左栏，平板可横排或竖排于右栏。 */
+@Composable
+private fun DetailPlayButtons(
+    continueEpisode: Episode?,
+    horizontal: Boolean,
+    onPlay: (Episode) -> Unit,
+    onMarkWatched: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val playContent: @Composable RowScope.() -> Unit = {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(4.dp))
         Text(
-            "来源：$sourceName",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (continueEpisode != null) "继续观看" else "暂无选集",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (horizontal) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { continueEpisode?.let(onPlay) },
+                enabled = continueEpisode != null,
+                modifier = Modifier.weight(1.4f).height(42.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                content = playContent,
+            )
+            OutlinedButton(
+                onClick = onMarkWatched,
+                modifier = Modifier.weight(1f).height(42.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Icon(Icons.Filled.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("已看", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+    } else {
+        Column(modifier) {
+            Button(
+                onClick = { continueEpisode?.let(onPlay) },
+                enabled = continueEpisode != null,
+                modifier = Modifier.fillMaxWidth().height(40.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                content = playContent,
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onMarkWatched,
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+            ) {
+                Icon(Icons.Filled.BookmarkBorder, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("已看", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 标签区块：标题带数量，胶囊流式排布。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailTagSection(tags: List<String>, modifier: Modifier = Modifier) {
+    if (tags.isEmpty()) return
+    Column(modifier) {
+        DetailSectionLabel("标签 (${tags.size})")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            tags.forEach { tag -> DetailTagChip(tag) }
+        }
+    }
+}
+
+/** 通栏操作栏：评分 / 收藏 / 下载 / 报错 / 换源。 */
+@Composable
+private fun DetailActionBar(
+    userRating: Float?,
+    isFavorite: Boolean,
+    onRating: () -> Unit,
+    onFavorite: () -> Unit,
+    onDownload: () -> Unit,
+    onReport: () -> Unit,
+    onSource: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        DetailActionItem(
+            icon = if (userRating != null) Icons.Filled.Star else Icons.Filled.StarBorder,
+            label = userRating?.let { "我评 %.1f".format(it) } ?: "评分",
+            tint = if (userRating != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onRating,
+            modifier = Modifier.weight(1f),
+        )
+        DetailActionItem(
+            icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            label = if (isFavorite) "已收藏" else "收藏",
+            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onFavorite,
+            modifier = Modifier.weight(1f),
+        )
+        DetailActionItem(
+            icon = Icons.Filled.Download,
+            label = "下载",
+            onClick = onDownload,
+            modifier = Modifier.weight(1f),
+        )
+        DetailActionItem(
+            icon = Icons.Filled.Report,
+            label = "报错",
+            onClick = onReport,
+            modifier = Modifier.weight(1f),
+        )
+        DetailActionItem(
+            icon = Icons.Filled.Language,
+            label = "换源",
+            onClick = onSource,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 带竖线装饰的分区标题（如「| 简介」「| 标签 (26)」）。 */
+@Composable
+private fun DetailSectionLabel(text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(bottom = 6.dp),
+    ) {
+        Box(
+            Modifier
+                .size(width = 3.dp, height = 15.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
 
 @Composable
-private fun StarRatingDisplay(rating: Int, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (i in 1..5) {
-            Icon(
-                imageVector = if (i <= rating) Icons.Filled.Star else Icons.Filled.StarBorder,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
+private fun DetailMetaChip(text: String, highlighted: Boolean = false) {
+    val container = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+    val content = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(shape = RoundedCornerShape(8.dp), color = container) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = content,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DetailTagChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            maxLines = 1,
+        )
     }
 }
 
@@ -721,9 +1031,10 @@ fun ChannelTabs(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
 ) {
     LazyRow(
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        modifier = modifier.padding(horizontal = horizontalPadding, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(names, key = { index, _ -> index }) { index, name ->

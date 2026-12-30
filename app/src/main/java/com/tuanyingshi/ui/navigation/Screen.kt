@@ -38,6 +38,8 @@ sealed class Screen(val route: String) {
     /** 主题套装商店：下载并应用 B 站装扮风格主题（需先把资源下载到本地才能使用）。 */
     object ThemeStore : Screen("theme_store")
     object DataSource : Screen("data_source")
+    /** 番剧信息管理：按模块配置首页 / 排行榜 / 排期表 / 详情 / 搜索等番剧信息来源。 */
+    object AnimeInfo : Screen("anime_info")
     /** 弹幕源管理：展示并配置弹幕资源（弹弹play 等）。 */
     object DanmakuData : Screen("danmaku_data")
     /** 后端模式设置：开启后全部内容走自建后端 API，并禁用本地数据源 / 弹幕源切换。 */
@@ -120,7 +122,7 @@ sealed class Screen(val route: String) {
     object LocalFavorites : Screen("local_favorites")
     /** 纯本地数据源：我的评分（本机评分表）。 */
     object LocalRatings : Screen("local_ratings")
-    /** 后端模式：帮助与反馈。 */
+    /** 帮助与反馈：后端模式提交 /ops/feedback，非后端模式内嵌问卷星入口页。 */
     object Feedback : Screen("feedback")
     /** 后端模式：账号管理（头像 / 昵称 / 签名 / 修改密码）。 */
     object AccountManage : Screen("account_manage")

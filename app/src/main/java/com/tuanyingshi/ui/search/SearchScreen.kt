@@ -79,6 +79,10 @@ fun SearchScreen(
         }
     }
 
+    // 「番剧信息管理」调整搜索来源后，按当前关键词重新搜索
+    val infoRevision by viewModel.infoRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(infoRevision) { viewModel.refreshIfInfoChanged() }
+
     // 反爬验证码输入桥：把验证器的 suspend 取输入接到 Compose 弹窗
     val captchaHost = rememberCaptchaInputHost()
     LaunchedEffect(Unit) {

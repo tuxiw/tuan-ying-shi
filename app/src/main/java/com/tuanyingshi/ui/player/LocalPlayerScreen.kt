@@ -39,9 +39,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +66,9 @@ import com.tuanyingshi.danmaku.ui.DanmakuHost
 import com.tuanyingshi.danmaku.ui.rememberDanmakuHostState
 import com.tuanyingshi.data.remote.dandanplay.DanmakuItem
 import com.tuanyingshi.data.remote.parse.DandanplaySource
+import com.tuanyingshi.data.remote.parse.DandanplaySource.DanmakuSearchEntry
+import com.tuanyingshi.ui.player.danmaku.DanmakuMatchBar
+import com.tuanyingshi.ui.player.danmaku.DanmakuMatchDialog
 import com.tuanyingshi.ui.navigation.Screen
 import com.tuanyingshi.ui.components.isTablet
 import com.tuanyingshi.ui.download.DownloadItemUi
@@ -75,6 +81,7 @@ import com.tuanyingshi.util.PlayerMorePrefs
 import com.tuanyingshi.util.PlayerEnhancementPrefs
 import com.tuanyingshi.util.ScreenshotNotifier
 import com.tuanyingshi.util.resolveScreenshotDir
+import com.tuanyingshi.videoplayer.LoopMode
 import com.tuanyingshi.videoplayer.enhancement.VideoEnhancementMode
 import com.tuanyingshi.util.rememberStorageAccessRequester
 import com.tuanyingshi.util.shouldRequestStorageAccess
@@ -120,8 +127,16 @@ fun LocalPlayerScreen(
     } else {
         emptyList()
     }
+    // 同组中真正可播放的集（已下载完成且文件存在，顺序与 groups 一致：按集号升序）。
+    // 「下一集」「自动连播」「更多→选集」都只在这份列表里推进，避免切到未下载/已删除的集。
+    val playableItems = groupItems.filter {
+        it.status == DownloadState.DONE && File(it.savePath, it.saveName).exists()
+    }
     val currentFile = File(playingPath)
     val currentEpisode = groupItems.firstOrNull { it.episodeUrl == playingEpisodeUrl }
+    val currentPlayableIndex = playableItems.indexOfFirst { it.episodeUrl == playingEpisodeUrl }
+        .takeIf { it >= 0 }
+        ?: playableItems.indexOfFirst { File(it.savePath, it.saveName).absolutePath == playingPath }
     val title = currentEpisode?.let { "${it.animeTitle} - ${it.episodeName}" }
         ?: currentFile.name.removeSuffix(".ts").ifBlank { currentFile.name }
 
@@ -247,20 +262,44 @@ fun LocalPlayerScreen(
         }
     }
 
-    // ── 离线播放弹幕匹配：本地文件按「番名 + 集名」向弹弹play 反查，设备有网络即可用 ──
+    // ── 离线播放弹幕匹配：本地文件按「番名 + 集名」向弹弹play 反查，也支持手动选择番剧 / 集 ──
     var danmakuOn by remember { mutableStateOf(PlaybackPrefs.isDanmakuDefaultOn()) }
     var danmakuItems by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    var danmakuMatch by remember { mutableStateOf<DanmakuMatchInfo?>(null) }
+    /** 手动选定后在本集内不再被自动匹配覆盖；切集时复位。 */
+    var manualDanmakuMatch by remember { mutableStateOf(false) }
+    var showDanmakuMatchDialog by remember { mutableStateOf(false) }
     val online by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+    val danmakuScope = rememberCoroutineScope()
     LaunchedEffect(playingEpisodeUrl, online) {
         danmakuItems = emptyList()
+        if (!manualDanmakuMatch) danmakuMatch = null
         val ep = groupItems.firstOrNull { it.episodeUrl == playingEpisodeUrl }
         if (!online || !com.tuanyingshi.util.dandanplay.DanmakuPrefs.isEnabled() || ep == null ||
-            ep.animeTitle.isBlank()
+            ep.animeTitle.isBlank() || manualDanmakuMatch
         ) {
             return@LaunchedEffect
         }
         runCatching { DandanplaySource.getDanmakuByTitle(ep.animeTitle, ep.episodeName) }
-            .onSuccess { danmakuItems = it.items }
+            .onSuccess { res ->
+                danmakuItems = res.items
+                danmakuMatch = if (res.episodeId > 0) {
+                    DanmakuMatchInfo(res.animeTitle, res.episodeTitle, res.bangumiId, res.episodeId)
+                } else null
+            }
+    }
+    fun selectDanmakuMatch(entry: DanmakuSearchEntry) {
+        showDanmakuMatchDialog = false
+        manualDanmakuMatch = true
+        danmakuOn = true
+        danmakuItems = emptyList()
+        danmakuMatch = DanmakuMatchInfo(entry.animeTitle, entry.episodeTitle, entry.bangumiId, entry.episodeId)
+        danmakuScope.launch(Dispatchers.IO) {
+            // 切走自定义弹幕源（若有），确保展示的是手动选中的弹幕
+            com.tuanyingshi.ui.player.danmaku.DanmakuSourceManager.activate(null)
+            runCatching { DandanplaySource.getDanmakuByEntry(entry) }
+                .onSuccess { res -> danmakuItems = res.items }
+        }
     }
     val danmakuHostState = rememberDanmakuHostState(DanmakuConfig())
 
@@ -373,6 +412,41 @@ fun LocalPlayerScreen(
         else navController.popBackStack()
     }
 
+    // 组内切集（点击选集 / 下一集 / 自动连播统一入口）：先落库上一集进度，再就地切换文件路径。
+    fun selectLocalEpisode(ep: DownloadItemUi) {
+        val path = File(ep.savePath, ep.saveName).absolutePath
+        if (path == playingPath) return
+        localProgressVm.save(playingPath, title, playerState.currentPosition, playerState.duration)
+        playingPath = path
+        playingEpisodeUrl = ep.episodeUrl
+        manualDanmakuMatch = false
+        danmakuItems = emptyList()
+        danmakuMatch = null
+    }
+
+    // 自动连播与循环模式：与在线播放页共用同一套偏好，播完按「列表循环 / 自动连播」推进下一集。
+    val isEnded by playerState.isEnded
+    val autoNextEpisode by PlaybackPrefs.autoNextEpisode.collectAsStateWithLifecycle()
+    val loopMode by PlaybackPrefs.loopMode.collectAsStateWithLifecycle()
+    LaunchedEffect(loopMode) { playerState.setLoopMode(loopMode) }
+    // 每集只处理一次 ended，避免设置变更或重组导致连跳两集。
+    var autoNextHandledPath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isEnded, loopMode, autoNextEpisode, playingPath) {
+        if (!isEnded || autoNextHandledPath == playingPath || currentPlayableIndex < 0) {
+            return@LaunchedEffect
+        }
+        val next = when {
+            loopMode == LoopMode.LIST ->
+                playableItems.getOrNull(currentPlayableIndex + 1) ?: playableItems.firstOrNull()
+            autoNextEpisode -> playableItems.getOrNull(currentPlayableIndex + 1)
+            else -> null
+        }
+        if (next != null) {
+            autoNextHandledPath = playingPath
+            selectLocalEpisode(next)
+        }
+    }
+
     // 全屏时隐藏系统栏；退出播放恢复（与 PlayerScreen 相同的范式）
     DisposableEffect(isFullscreen) {
         val window = (context as? Activity)?.window
@@ -403,10 +477,10 @@ fun LocalPlayerScreen(
             currentFile = currentFile,
             groupItems = groupItems,
             playingEpisodeUrl = playingEpisodeUrl,
-            onEpisodeClick = { ep ->
-                playingPath = File(ep.savePath, ep.saveName).absolutePath
-                playingEpisodeUrl = ep.episodeUrl
-            },
+            danmakuMatch = danmakuMatch,
+            offline = !online,
+            onDanmakuMatchClick = { showDanmakuMatchDialog = true },
+            onEpisodeClick = ::selectLocalEpisode,
         )
     }
 
@@ -482,6 +556,16 @@ fun LocalPlayerScreen(
                                         Toast.makeText(context, "当前设备不支持小窗播放", Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                // 组内切集能力：自动连播 / 循环 / 更多面板选集与在线播放页一致
+                                autoPlayNext = autoNextEpisode,
+                                onAutoPlayNextChange = { PlaybackPrefs.setAutoNextEpisode(it) },
+                                loopMode = loopMode,
+                                onLoopModeChange = { PlaybackPrefs.setLoopMode(it) },
+                                episodes = playableItems.map { it.episodeName },
+                                currentEpisodeIndex = currentPlayableIndex,
+                                onEpisodeClick = { idx ->
+                                    playableItems.getOrNull(idx)?.let(::selectLocalEpisode)
+                                },
                                 backgroundAudio = backgroundPlay,
                                 onBackgroundAudioChange = { PlaybackPrefs.setBackgroundPlayEnabled(it) },
                                 onFeedback = {
@@ -530,6 +614,15 @@ fun LocalPlayerScreen(
                                 Toast.makeText(context, "已刷新，正在重新播放", Toast.LENGTH_SHORT).show()
                             },
                             onBackClick = { handleBack() },
+                            // 下一集：跳到同组下一集已下载文件
+                            onNextClick = {
+                                val next = playableItems.getOrNull(currentPlayableIndex + 1)
+                                if (next != null) {
+                                    selectLocalEpisode(next)
+                                } else {
+                                    Toast.makeText(context, "已是最后一集", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
                     }
                 )
@@ -617,6 +710,14 @@ fun LocalPlayerScreen(
                 danmakuOn = danmakuOn,
                 onDanmakuToggle = { danmakuOn = it },
                 onDismiss = { showDanmakuSourcePanel = false },
+                onSearchDanmaku = { showDanmakuMatchDialog = true },
+            )
+        }
+        if (showDanmakuMatchDialog) {
+            DanmakuMatchDialog(
+                initialQuery = danmakuMatch?.animeTitle ?: currentEpisode?.animeTitle.orEmpty(),
+                onSelect = { selectDanmakuMatch(it) },
+                onDismiss = { showDanmakuMatchDialog = false },
             )
         }
         if (showEqualizerPanel) {
@@ -650,6 +751,9 @@ private fun LocalPlayerInfoPanel(
     currentFile: File,
     groupItems: List<DownloadItemUi>,
     playingEpisodeUrl: String,
+    danmakuMatch: DanmakuMatchInfo?,
+    offline: Boolean,
+    onDanmakuMatchClick: () -> Unit,
     onEpisodeClick: (DownloadItemUi) -> Unit,
 ) {
     val context = LocalContext.current
@@ -677,6 +781,13 @@ private fun LocalPlayerInfoPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    Spacer(Modifier.height(12.dp))
+    DanmakuMatchBar(
+        match = danmakuMatch,
+        offline = offline,
+        modifier = Modifier.fillMaxWidth(),
+        onSearch = onDanmakuMatchClick,
+    )
 
     // 同组其它已下载集数：点击切换播放
     if (groupItems.isNotEmpty()) {

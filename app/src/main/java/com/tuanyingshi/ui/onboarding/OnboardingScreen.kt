@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.tuanyingshi.ui.navigation.Screen
-import com.tuanyingshi.ui.theme.TuanyingPink
 import com.tuanyingshi.util.OnboardingPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,7 +66,7 @@ object HighlightTargets {
     // 「我的」页真实入口：功能网格「我的下载」、头图右上角设置图标
     const val MINE_DOWNLOAD_ENTRY = "onboarding_mine_download_entry"
     const val MINE_SETTINGS_ENTRY = "onboarding_mine_settings_entry"
-    // 设置页真实入口：「数据」分组下的「数据源管理」
+    // 设置页真实入口：「数据」分组下的「播放资源管理」
     const val DATA_SOURCE_ENTRY = "onboarding_data_source_entry"
 }
 
@@ -85,7 +84,7 @@ private data class GuideStep(
 
 /**
  * 引导步骤：认识首页（搜索 / 分类 / 底部导航）后，分别高亮「我的」页的「我的下载」、
- * 设置图标，以及设置页的「数据源管理」入口，最后回首页结束。
+ * 设置图标，以及设置页的「播放资源管理」入口，最后回首页结束。
  * 不再带用户逛排期表 / 排行榜 / 下载 / 观看历史与设置页的整页内容。
  */
 private val GUIDE_STEPS = listOf(
@@ -128,8 +127,8 @@ private val GUIDE_STEPS = listOf(
     GuideStep(
         route = Screen.Settings.route,
         targetKey = HighlightTargets.DATA_SOURCE_ENTRY,
-        title = "数据源入口在设置页",
-        desc = "在「设置 → 数据 → 数据源管理」中管理 / 切换视频源（开启后端模式时由后端提供内容）。",
+        title = "播放资源入口在设置页",
+        desc = "在「设置 → 数据 → 播放资源管理」中管理 / 切换视频源；在「番剧信息管理」中可调整首页、排行等番剧数据来源（开启后端模式时由后端提供内容）。",
     ),
     GuideStep(
         route = Screen.Home.route,
@@ -286,7 +285,8 @@ fun HighlightOnboardingOverlay(
             val holePadding = with(density) { 8.dp.toPx() }
             val corner = with(density) { 16.dp.toPx() }
 
-            // 遮罩 + 挖孔 + 高亮描边
+            // 遮罩 + 挖孔 + 高亮描边（高亮色跟随全局主题强调色）
+            val accent = MaterialTheme.colorScheme.primary
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                 val path = Path().apply {
                     addRect(Rect(0f, 0f, size.width, size.height))
@@ -308,7 +308,7 @@ fun HighlightOnboardingOverlay(
 
                 if (targetRect != null) {
                     drawRoundRect(
-                        color = TuanyingPink,
+                        color = accent,
                         topLeft = Offset(targetRect.left - holePadding, targetRect.top - holePadding),
                         size = Size(
                             targetRect.width + holePadding * 2,
@@ -371,7 +371,7 @@ fun HighlightOnboardingOverlay(
                                 .size(if (index == stepIndex) 8.dp else 6.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (index == stepIndex) TuanyingPink
+                                    if (index == stepIndex) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.outlineVariant,
                                 ),
                         )
@@ -407,12 +407,14 @@ fun HighlightOnboardingOverlay(
                             else HighlightOnboardingController.next()
                         },
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = TuanyingPink),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                         modifier = Modifier.weight(1f).height(44.dp),
                     ) {
                         Text(
                             text = if (stepIndex == GUIDE_STEPS.lastIndex) "开始体验" else "下一步",
-                            color = Color.White,
                             fontWeight = FontWeight.Bold,
                         )
                     }

@@ -59,6 +59,8 @@ fun DanmakuSourcePanel(
     danmakuOn: Boolean,
     onDanmakuToggle: (Boolean) -> Unit,
     onDismiss: () -> Unit,
+    /** 无 PlayerViewModel 的离线本地播放页，通过此回调打开「选择弹幕匹配」弹窗。 */
+    onSearchDanmaku: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,14 +146,14 @@ fun DanmakuSourcePanel(
             value = "XML / ASS / SRT / JSON",
             onClick = { pickDanmaku.launch(arrayOf("text/xml", "application/xml", "text/plain", "application/json", "*/*")) },
         )
-        if (viewModel != null) {
+        if (viewModel != null || onSearchDanmaku != null) {
             Spacer(Modifier.height(8.dp))
             FeatureActionRow(
                 title = "网络弹幕：弹弹play 搜索",
                 value = "按番名选集",
                 onClick = {
                     onDismiss()
-                    viewModel.openDanmakuSearch()
+                    if (viewModel != null) viewModel.openDanmakuSearch() else onSearchDanmaku?.invoke()
                 },
             )
         }

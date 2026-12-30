@@ -3,7 +3,6 @@ package com.tuanyingshi.util
 import com.tuanyingshi.data.remote.parse.AnimeSource
 import com.tuanyingshi.data.remote.parse.BackendAnimeSource
 import com.tuanyingshi.data.remote.parse.CycanimeSource
-import com.tuanyingshi.data.remote.parse.DandanplaySource
 import com.tuanyingshi.data.remote.parse.GirigiriSource
 import com.tuanyingshi.data.remote.parse.Hanime1Source
 import com.tuanyingshi.data.remote.parse.RuleBasedAnimeSource
@@ -61,14 +60,16 @@ object SourceHolder {
     val DEFAULT_ANIME_SOURCE = SourceMode.Silisili
     const val DEFAULT_SOURCE_ID = "builtin_silisili"
 
-    /** 「弹弹play（API 源）」聚合源 id：选中后搜索/选集/播放走全部 CSS 规则源。 */
-    const val EXTERNAL_CSS_SOURCE_ID = "external_css_all"
+    /**
+     * 历史遗留 id：旧版本「弹弹play（API 源）」聚合虚拟源已从播放资源列表移除，
+     * 保留该常量仅用于识别旧存档中选中的源并回退到默认播放资源。
+     */
+    const val LEGACY_EXTERNAL_CSS_SOURCE_ID = "external_css_all"
 
     /** 内置资源源（始终存在，不可删除）。声明在 init 之前，避免初始化顺序导致 NPE。
      *
-     * 顺序即「选择数据」Tab 的默认展示顺序：次元城 > Girigiri > 嘶哩嘶哩 > Hanime1
-     * （弹弹play 聚合源在 [buildAll] 里插在嘶哩嘶哩之后、Hanime1 之前）。
-     * 该顺序同时是 [DEFAULT_SOURCE_ID]（嘶哩嘶哩）与兜底 `merged.first()` 的参照。 */
+     * 顺序即「选择数据」Tab 的默认展示顺序：次元城 > Girigiri > 嘶哩嘶哩 > Hanime1。
+     * 弹弹play 不再作为播放资源出现，其番剧数据能力由「设置 → 番剧信息管理」统一配置。 */
     private val BUILT_IN = listOf(
         ResourceSource("builtin_cycani", "次元城", SourceMode.Cycanime, "https://www.cycani.org", true),
         // Girigiri：API 资源数据源（macCMS JSON 接口直连），成人内容以外的主力 API 源。
@@ -113,9 +114,11 @@ object SourceHolder {
         persist(merged)
 
         // 迁移：旧版本仅存 SourceMode，映射到对应内置源 id
-        val id = preferences.getString(KEY_SOURCE_ID, null)
+        val storedId = preferences.getString(KEY_SOURCE_ID, null)
             ?: mapOldMode(preferences.getString(KEY_SOURCE_MODE, DEFAULT_ANIME_SOURCE.name))
-        val rs = merged.firstOrNull { it.id == id } ?: merged.first()
+        // 旧版本选中的「弹弹play」聚合虚拟源已移除：回退到默认播放资源
+        val id = storedId.takeUnless { it == LEGACY_EXTERNAL_CSS_SOURCE_ID } ?: DEFAULT_SOURCE_ID
+        val rs = merged.firstOrNull { it.id == id } ?: merged.firstOrNull { it.id == DEFAULT_SOURCE_ID } ?: merged.first()
         switchInternal(rs)
 
         // 规则源（SourceRuleRepository）变更时自动合并进资源源列表，新增/编辑/删除即时生效
@@ -217,8 +220,6 @@ object SourceHolder {
     fun getSource(rs: ResourceSource): AnimeSource {
         // 后端模式：所有数据绕过本地/规则源，统一走后端 API（对当前模式零侵入）。
         if (BackendPrefs.isBackendMode()) return BackendAnimeSource
-        // 「弹弹play（API 源）」聚合源 = 弹弹play 混合源：找番/弹幕/元数据/排行走弹弹play，视频借 CSS 规则源。
-        if (rs.aggregateCss) return DandanplaySource
         return when (rs.type) {
             SourceMode.Cycanime -> CycanimeSource
             SourceMode.Silisili -> SilisiliSource
@@ -276,21 +277,6 @@ object SourceHolder {
             val idx = result.indexOfFirst { it.id == id }
             if (idx >= 0) result[idx] = rs.copy(nsfw = result[idx].nsfw)
         }
-        // 「弹弹play（API 源）」聚合源：内置虚拟源，元数据走弹弹play API，视频借全部 CSS 规则源。
-        // 展示顺序：次元城 > Girigiri > 嘶哩嘶哩 > 弹弹play > Hanime1（NSFW 屏蔽时 Hanime1 缺席），
-        // 故插在「最后一个非成人内置源」之后，而不是简单 append 到队尾。
-        val anchor = result.indexOfLast { !it.nsfw }
-        result.add(
-            if (anchor >= 0) anchor + 1 else result.size,
-            ResourceSource(
-                id = EXTERNAL_CSS_SOURCE_ID,
-                name = "弹弹play",
-                type = SourceMode.Rule,
-                baseUrl = "",
-                isBuiltIn = true,
-                aggregateCss = true,
-            )
-        )
         result.addAll(custom.filterNot { blockNsfw && it.nsfw })
         // 把规则仓库中的全部规则派生为可选资源源（内置/自定义一并合并展示）
         result.addAll(SourceRuleRepository.getVisible().map { ruleToResourceSource(it) })
@@ -346,6 +332,8 @@ object SourceHolder {
         return text.split("\u001F").mapNotNull { line ->
             val p = line.split("\u0001")
             if (p.size < 5) return@mapNotNull null
+            // 旧存档里可能残留已移除的弹弹play 聚合虚拟源：解码时直接丢弃
+            if (p[0] == LEGACY_EXTERNAL_CSS_SOURCE_ID || (p.size >= 7 && p[6] == "1")) return@mapNotNull null
             runCatching {
                 ResourceSource(
                     id = p[0],

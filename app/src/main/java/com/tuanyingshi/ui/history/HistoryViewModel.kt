@@ -79,12 +79,25 @@ class HistoryViewModel @Inject constructor(
                 historyRepository.observeHistory().first().map { it.toUi() }
             }.filterNot { hideNsfwSource && it.sourceName == Hanime1Source.SOURCE_NAME }
 
-            // 旧记录（v9 之前）没有 source_id：按数据源名称 / detailUrl 域名尽力回填
+            // 旧记录（v9 之前）没有 source_id：按数据源名称 / detailUrl 域名尽力回填；
+            // 已移除的「弹弹play」聚合虚拟源记录统一归一到当前播放资源，历史页不再出现弹弹play。
+            val currentId = SourceHolder.currentSourceId
+            val currentName = SourceHolder.getResourceSource(currentId)?.name.orEmpty()
             val list = raw.map { item ->
-                if (item.sourceId.isNotBlank()) item else item.copy(sourceId = inferSourceId(item))
+                val migrated = if (
+                    item.sourceId == SourceHolder.LEGACY_EXTERNAL_CSS_SOURCE_ID ||
+                    item.sourceId == "dandanplay" ||
+                    item.sourceName == "弹弹play"
+                ) {
+                    item.copy(sourceId = currentId, sourceName = currentName)
+                } else {
+                    item
+                }
+                if (migrated.sourceId.isNotBlank()) migrated
+                else migrated.copy(sourceId = inferSourceId(migrated))
             }
             _allHistory.value = list
-            _currentSourceId.value = SourceHolder.currentSourceId
+            _currentSourceId.value = currentId
             _tabs.value = buildTabs(list)
             // 选中的 Tab 若已不存在（如清空了某个源的记录）回到「全部」
             if (_selectedSourceId.value.isNotBlank() &&

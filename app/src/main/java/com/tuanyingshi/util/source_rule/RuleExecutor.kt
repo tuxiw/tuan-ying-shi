@@ -10,6 +10,7 @@ import com.tuanyingshi.data.remote.parse.util.WebViewUtil
 import com.tuanyingshi.util.ChromeMobileUserAgent
 import com.tuanyingshi.util.DownloadManager
 import com.tuanyingshi.util.MediaUrlUtil
+import com.tuanyingshi.util.PlaybackPrefs
 import com.tuanyingshi.util.applyProxy
 import com.tuanyingshi.util.log
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okio.Buffer
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -33,6 +35,7 @@ import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -199,9 +202,69 @@ object RuleExecutor {
             }
             // 与 animeko 一致：各名称的结果全部合并，不因首个名称命中就跳过后面的
             // （主名搜不到时，用原名 / 别名往往能搜到）
-            searchOnce(rule, query).forEach { merged.putIfAbsent(it.url, it) }
+            try {
+                searchOnce(rule, query).forEach { merged.putIfAbsent(it.url, it) }
+            } catch (_: AntiCrawlerGate.VerificationRequiredException) {
+                // 命中验证页且用户选择跳过：立即中止该源剩余别名搜索，并记账供换源面板标记
+                markVerificationSkipped(rule.id)
+                return emptyList()
+            }
         }
         return merged.values.toList()
+    }
+
+    /** 记录某源在最近一次抓取中「因需验证被跳过」，供 [SourceCandidateProvider] 标记状态。 */
+    internal fun markVerificationSkipped(ruleId: String) {
+        verificationSkipped[ruleId] = System.currentTimeMillis()
+    }
+
+    /** 消费「因需验证被跳过」标记（仅 5s 内的记录有效，避免误读旧结果）。 */
+    fun consumeVerificationSkip(ruleId: String): Boolean {
+        val at = verificationSkipped.remove(ruleId) ?: return false
+        return System.currentTimeMillis() - at < 5_000L
+    }
+
+    private val verificationSkipped = ConcurrentHashMap<String, Long>()
+
+    /**
+     * 换源专用：在多个别名中按与主标题的匹配率挑出最优条目，命中高相似度即提前结束。
+     *
+     * 与 [searchSubjects] 的区别：后者合并全部别名结果供聚合搜索；换源只需要一个最佳详情入口，
+     * 因此不必为每个别名都发一次请求并等待 [SourceRule.SearchStep.requestIntervalMs]，
+     * 同时避免「取第一个结果 → 匹配错条目 → 详情无线路」导致的二次浪费。
+     */
+    suspend fun searchBestSubject(rule: SourceRule, names: List<String>): SearchResult? {
+        if (!supportsCurrentPlayer(rule)) return null
+        val title = names.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+        val queries = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .take(rule.search.alternateNameCount.coerceAtLeast(1))
+        if (queries.isEmpty()) return null
+
+        var best: SearchResult? = null
+        var bestRate = -1
+        queries.forEachIndexed { index, query ->
+            if (index > 0) {
+                val gap = rule.search.requestIntervalMs.coerceAtLeast(0L)
+                if (gap > 0) delay(gap)
+            }
+            val results = try {
+                searchOnce(rule, query)
+            } catch (_: AntiCrawlerGate.VerificationRequiredException) {
+                markVerificationSkipped(rule.id)
+                return null
+            }
+            for (r in results) {
+                if (r.title.isBlank()) continue
+                val rate = matchRate(title, r.title)
+                if (rate > bestRate) {
+                    bestRate = rate
+                    best = r
+                }
+            }
+            // ≥80 已足够确定是同一部番，无需继续搜别名（显著缩短扫描耗时）
+            if (bestRate >= 80) return best
+        }
+        return best
     }
 
     private suspend fun searchOnce(rule: SourceRule, keyword: String): List<SearchResult> {
@@ -474,12 +537,12 @@ object RuleExecutor {
 
     /**
      * 详情缓存：重复进入同一详情页（返回/再次点开）不再整页重抓，直接命中。
-     * 元数据 TTL 取 5 分钟，对番剧简介/剧集而言足够新鲜。
+     * 元数据 TTL 取 10 分钟，对番剧简介/剧集而言足够新鲜，且减少换源重复抓取。
      */
     private val detailCache = ConcurrentHashMap<String, CacheEntry<AnimeDetailBean>>()
 
-    private const val SEARCH_CACHE_MS = 120_000L
-    private const val DETAIL_CACHE_MS = 300_000L
+    private const val SEARCH_CACHE_MS = 300_000L
+    private const val DETAIL_CACHE_MS = 600_000L
 
     private fun searchCacheKey(ruleId: String, keyword: String) = "s|$ruleId|${keyword.lowercase()}"
     private fun detailCacheKey(ruleId: String, url: String) = "d|$ruleId|$url"
@@ -576,20 +639,125 @@ object RuleExecutor {
     suspend fun matchVideoDetailed(rule: SourceRule, episodeUrl: String): VideoMatch {
         val absoluteUrl = resolveUrl(rule, episodeUrl)
         val headers = buildPlayHeaders(rule)
-        "[matchVideoDetailed] videoMode=${rule.video.videoMode} episodeUrl=${episodeUrl.take(80)} → absoluteUrl=${absoluteUrl.take(140)}".log(LOG_TAG)
+        "[matchVideoDetailed] rule=${rule.name} videoMode=${rule.video.videoMode} episodeUrl=${episodeUrl.take(80)} → absoluteUrl=${absoluteUrl.take(140)}".log(LOG_TAG)
         "[matchVideoDetailed] playHeaders=${headers.entries.joinToString(", ") { "${it.key}=${it.value.take(24)}${if (it.value.length > 24) "…" else ""}" }}".log(LOG_TAG)
+        // 播放页预热：与调试分析（SourceAnalysisEngine.videoSection）走同一条前置抓取路径。
+        // 站点常把播放器初始化、Cookie/WAF 校验放在播放页 HTML 请求阶段；调试页先 fetchPageHtml
+        // 再 matchVideoDetailed 所以能拦到直链，而播放页直接 WebView 拦截会拿不到媒体请求。
+        // 仅在 INTERCEPT 模式且目标确实是可解析的网页时预热；已是媒体直链则跳过，避免多余下载。
+        if (rule.video.videoMode == VideoMode.INTERCEPT && !MediaUrlUtil.isMediaUrl(absoluteUrl)) {
+            val tag = "${srcTag(rule)}/match"
+            "$tag 预热播放页 HTML → $absoluteUrl".log(LOG_TAG, "matchVideoDetailed")
+            fetchDetailHtml(absoluteUrl, rule, tag)
+        }
         val raw = when (rule.video.videoMode) {
-            VideoMode.INTERCEPT -> matchIntercept(rule, absoluteUrl)
+            VideoMode.INTERCEPT -> matchIntercept(rule, absoluteUrl, headers)
             VideoMode.SILISILI_POST -> matchSilisiliPost(rule, absoluteUrl)
             VideoMode.GIRIGIRI_B64 -> matchGirigiriB64(absoluteUrl, rule.headers.userAgent, referer = headers["Referer"] ?: "")
             VideoMode.HANIME1_DIRECT -> matchHanime1Direct(rule, absoluteUrl)
         }
 
+        // 站点正则常命中「代理播放壳」（如 cdn.zyc888.top/?url=<真实m3u8>），它本身返回
+        // text/html 播放器页面而非 HLS 清单；调试页误判为「已匹配 .m3u8」，播放页交给
+        // ExoPlayer 则必然失败。这里先解包出内层真实媒体直链再走后续继续解析。
+        val (refinedRaw, playHeaders) = refineMediaUrl(raw, headers, srcTag(rule))
+
         // 外部资源经常先给出「中转页 / 播放页」这种网页链接而非媒体直链（站点改版、
         // 嵌套链接只拦了一层、宽泛正则误命中页面 URL 都会导致）。这里继续把它当作
         // 播放页再拦截，直到拿到媒体地址或达到层数上限，避免把网页交给播放器黑屏。
-        val resolved = resolveFurther(rule, raw, headers)
-        return VideoMatch(resolved, headers)
+        val resolved = resolveFurther(rule, refinedRaw, playHeaders)
+        return VideoMatch(resolved, playHeaders)
+    }
+
+    /** 轻量探测结果：媒体流 / HTML 页面 / 无法判定。 */
+    private enum class MediaProbeType { MEDIA, HTML, UNKNOWN }
+
+    /**
+     * 从 `https://cdn.zyc888.top/?url=https://.../index.m3u8` 这类代理播放壳中解包真实媒体地址。
+     *
+     * 仅当外层本身不是媒体扩展名、**且探测确认外层响应是 HTML** 时才解包，避免误伤
+     * 正常的无扩展名媒体流 API。若内层媒体用原 Referer 探测不通，会尝试代理壳的源站 Referer。
+     * 任何网络异常都只记日志、不影响原有返回。
+     */
+    private suspend fun refineMediaUrl(
+        raw: String,
+        headers: Map<String, String>,
+        tag: String,
+    ): Pair<String, Map<String, String>> {
+        val outer = raw.trim()
+        if (outer.isEmpty()) return "" to headers
+        val inner = extractNestedMediaUrl(outer) ?: return outer to headers
+        if (MediaUrlUtil.isMediaUrl(outer)) return outer to headers
+        val outerType = probeMediaType(outer, headers, tag)
+        if (outerType != MediaProbeType.HTML) return outer to headers
+
+        var chosenHeaders = headers
+        val innerType = probeMediaType(inner, headers, tag)
+        if (innerType != MediaProbeType.MEDIA) {
+            val outerOrigin = runCatching {
+                URI(outer).let { "${it.scheme}://${it.authority}" }
+            }.getOrNull()
+            if (!outerOrigin.isNullOrBlank()) {
+                val alt = headers.toMutableMap().apply { this["Referer"] = "$outerOrigin/" }
+                if (probeMediaType(inner, alt, tag) == MediaProbeType.MEDIA) chosenHeaders = alt
+            }
+        }
+        "$tag 代理播放壳(HTML) → 解包内层直链=${inner.take(140)} probe=$innerType".log(LOG_TAG, "refineMediaUrl")
+        return inner to chosenHeaders
+    }
+
+    /** 提取 URL 的 `url=` / `v=` 查询参数中指向的媒体直链（支持 URL 编码）。 */
+    private fun extractNestedMediaUrl(url: String): String? {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        val candidates = listOfNotNull(
+            uri.getQueryParameter("url"),
+            uri.getQueryParameter("v"),
+            uri.getQueryParameter("video"),
+        )
+        return candidates.firstOrNull { c ->
+            val s = c.trim()
+            s.startsWith("http://", true) || s.startsWith("https://", true)
+        }?.takeIf { looksLikeMedia(it) }
+    }
+
+    /** 只读取响应前 512 字节判断是媒体清单/视频流还是 HTML 页面，超时 4s。 */
+    private suspend fun probeMediaType(
+        url: String,
+        headers: Map<String, String>,
+        tag: String,
+    ): MediaProbeType = withContext(Dispatchers.IO) {
+        runCatching {
+            val client = OkHttpClient.Builder().applyProxy()
+                .callTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .connectTimeout(3_000L, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder().url(url).get()
+                .addHeader("User-Agent", headers["User-Agent"]?.takeIf { it.isNotBlank() } ?: ChromeMobileUserAgent)
+                .also { b ->
+                    headers.forEach { (k, v) ->
+                        if (k.equals("Referer", true) || k.equals("Cookie", true)) b.addHeader(k, v)
+                    }
+                }
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                val head = if (resp.isSuccessful && resp.body != null) {
+                    val buf = Buffer()
+                    resp.body!!.source().read(buf, 512L)
+                    buf.readUtf8().trimStart()
+                } else ""
+                when {
+                    head.startsWith("#EXTM3U") || ct.contains("mpegurl") || ct.contains("video/") ->
+                        MediaProbeType.MEDIA
+                    head.startsWith("<!doctype", true) || head.startsWith("<html", true) || ct.contains("text/html") ->
+                        MediaProbeType.HTML
+                    else -> MediaProbeType.UNKNOWN
+                }
+            }
+        }.getOrElse { e ->
+            "$tag probeMediaType 异常 ${e.javaClass.simpleName}: ${e.message} url=${url.take(100)}".log(LOG_TAG, "probeMediaType")
+            MediaProbeType.UNKNOWN
+        }
     }
 
     /**
@@ -616,7 +784,7 @@ object RuleExecutor {
                 WebViewUtil().interceptRequest(
                     url = pageUrl,
                     regex = rule.video.videoUrlRegex.ifBlank { ".m3u8|.mp4|.mkv" },
-                    userAgent = rule.headers.userAgent,
+                    userAgent = webViewUserAgent(rule, headers),
                     referer = headers["Referer"] ?: "",
                     mediaOnly = true,
                 )
@@ -1120,10 +1288,11 @@ object RuleExecutor {
 
     // ───────────────────────── 视频策略 ─────────────────────────
 
-    private suspend fun matchIntercept(rule: SourceRule, absoluteUrl: String): String {
+    private suspend fun matchIntercept(rule: SourceRule, absoluteUrl: String, headers: Map<String, String>): String {
         val webViewUtil = WebViewUtil()
         val referer = rule.headers.referer.ifBlank { deriveRootUrl(rule) }
-        "[matchIntercept] enter absoluteUrl=${absoluteUrl.take(140)} referer=${referer.take(90)} enableNested=${rule.video.enableNestedLinks} nestedRegex='${rule.video.nestedLinkRegex}' videoRegex='${rule.video.videoUrlRegex}' ua.len=${rule.headers.userAgent.length}".log(LOG_TAG)
+        val ua = webViewUserAgent(rule, headers)
+        "[matchIntercept] enter absoluteUrl=${absoluteUrl.take(140)} referer=${referer.take(90)} enableNested=${rule.video.enableNestedLinks} nestedRegex='${rule.video.nestedLinkRegex}' videoRegex='${rule.video.videoUrlRegex}' ua.len=${ua.length}".log(LOG_TAG)
         val result = try {
             val nestedRegex = rule.video.nestedLinkRegex
             // 兼容历史数据：Animeko 用永不匹配的 "$^" 表示"未启用嵌套"。已导入的旧规则仍可能携带它，
@@ -1136,7 +1305,7 @@ object RuleExecutor {
                 val nested = webViewUtil.interceptRequest(
                     url = absoluteUrl,
                     regex = rule.video.nestedLinkRegex,
-                    userAgent = rule.headers.userAgent,
+                    userAgent = ua,
                     referer = referer,
                     mediaOnly = false, // 嵌套链接本身是网页，必须允许
                 )
@@ -1145,14 +1314,14 @@ object RuleExecutor {
                 webViewUtil.interceptRequest(
                     url = nestedUrl,
                     regex = rule.video.videoUrlRegex.ifBlank { ".m3u8|.mp4|.mkv" },
-                    userAgent = rule.headers.userAgent,
+                    userAgent = ua,
                     referer = referer,
                 )
             } else {
                 webViewUtil.interceptRequest(
                     url = absoluteUrl,
                     regex = rule.video.videoUrlRegex.ifBlank { ".m3u8|.mp4|.mkv" },
-                    userAgent = rule.headers.userAgent,
+                    userAgent = ua,
                     referer = referer,
                 )
             }
@@ -1239,12 +1408,12 @@ object RuleExecutor {
         val html = fetchDetailHtml(absoluteUrl, rule, "$tag/hanime1").first
         if (html.isNullOrBlank()) {
             "$tag hanime1: 页面为空，退 WebView 拦截".log(LOG_TAG, "matchHanime1Direct")
-            return matchIntercept(rule, absoluteUrl)
+            return matchIntercept(rule, absoluteUrl, buildPlayHeaders(rule))
         }
         val direct = pickHanime1Source(html, absoluteUrl, tag)
         if (direct.isNotBlank()) return direct
         "$tag hanime1: HTML 未内联直链，退 WebView 拦截".log(LOG_TAG, "matchHanime1Direct")
-        return matchIntercept(rule, absoluteUrl)
+        return matchIntercept(rule, absoluteUrl, buildPlayHeaders(rule))
     }
 
     /** 从播放页 HTML 中挑清晰度最高的视频直链。抽取顺序对齐 HaRu `_sources`。 */
@@ -1302,6 +1471,14 @@ object RuleExecutor {
      * `cf_clearance` 与 UA 绑定，UA 不一致（比如 ExoPlayer 默认 UA）立刻 403。
      * 故仅当该 host 已有 clearance 时才覆写 UA，避免影响其它未过盾的源。
      */
+    /**
+     * WebView 拦截时使用的 UA：若该 host 已通过 Cloudflare 过盾拿到 clearance，
+     * 必须与过盾 UA 完全一致，否则 WebView 加载播放页会被再次挑战、永远拦不到 m3u8。
+     * [buildPlayHeaders] 已做过同样对齐，这里复用其结果避免两处口径不一致。
+     */
+    private fun webViewUserAgent(rule: SourceRule, headers: Map<String, String>): String =
+        headers["User-Agent"]?.takeIf { it.isNotBlank() } ?: rule.headers.userAgent
+
     private fun buildPlayHeaders(rule: SourceRule): Map<String, String> {
         val headers = mutableMapOf<String, String>()
         val referer = rule.headers.referer.ifBlank { deriveRootUrl(rule) }
@@ -1362,6 +1539,11 @@ object RuleExecutor {
         val raw = fetchOkHttpRaw(url, ua, referer, tag)
         // Cloudflare：优先走「过盾 → cookie 回填 → 重发原请求」链路（对齐 HaRu）
         if (CloudflareDetector.isChallenge(raw.code.takeIf { it > 0 }, raw.body)) {
+            if (PlaybackPrefs.isSkipNeedsVerify()) {
+                markVerificationSkipped(rule.id)
+                "$tag fetchDetailHtml: 命中 Cloudflare 且已开启跳过验证，直接放弃".log(LOG_TAG, "fetchDetailHtml")
+                return null to BlockReason.WAF
+            }
             val recovered = recoverFromCloudflare(url, ua, referer, tag)
             val reason = recovered?.let { detectBlockReason(it) }
             if (recovered != null && reason == null) {
@@ -1393,8 +1575,8 @@ object RuleExecutor {
     private const val DEFAULT_WAIT_MS = 1200L
 
     /** 详情 / 剧集页 WebView 兜底的超时：JS 渲染站本就大概率抓不到（evaluateJavascript 不回调），
-     *  没必要按 30s 硬等，8s 足够其完成首屏渲染；超时即放弃、退回 OkHttp 的结果。 */
-    private const val DETAIL_WEBVIEW_TIMEOUT_MS = 8000L
+     *  没必要按 30s 硬等，5s 足够其完成首屏渲染；超时即放弃、退回 OkHttp 的结果。 */
+    private const val DETAIL_WEBVIEW_TIMEOUT_MS = 5000L
 
     /** 详情 / 剧集页抓取（OkHttp 优先、WebView 兜底），带重试。返回 `(html, 被拦原因)`。 */
     private suspend fun fetchHtmlWithRetry(
@@ -1405,8 +1587,9 @@ object RuleExecutor {
         val tag = srcTag(rule)
         val (html1, reason1) = fetchDetailHtml(url, rule, tag)
         if (reason1 == null) return html1 to null
-        // 命中 WAF / 冷却 / 验证码：等待 requestInterval 后重试一次（与 animeko 一致，只重试一遍）
-        if (retryDelayMs > 0) {
+        // 命中 WAF / 冷却 / 验证码：等待 requestInterval 后重试一次（与 animeko 一致，只重试一遍）；
+        // 开启「跳过需要验证的播放资源」时不再等待重试，快速让位给下一个源
+        if (retryDelayMs > 0 && !PlaybackPrefs.isSkipNeedsVerify()) {
             delay(retryDelayMs.coerceAtLeast(1500L))
             val (html2, reason2) = fetchDetailHtml(url, rule, tag)
             if (reason2 == null) return html2 to null
@@ -1433,7 +1616,7 @@ object RuleExecutor {
      * 搜索页抓取：OkHttp 优先、WebView 兜底的说明见下方 [fetchSearchHtml]。
      * 注意：搜索结果只要求有详情页链接，不作「必须有播放地址」的过滤。
      */
-    private val SEARCH_PAGE_WAIT_MS = 3500L
+    private val SEARCH_PAGE_WAIT_MS = 1500L
     private suspend fun fetchSearchHtml(url: String, rule: SourceRule, tag: String): Pair<String?, BlockReason?> {
         val referer = runCatching { URI(url).let { "${it.scheme}://${it.authority}/" } }.getOrDefault("")
         "$tag fetchSearchHtml: referer=$referer".log(LOG_TAG, "fetchSearchHtml")
@@ -1441,6 +1624,11 @@ object RuleExecutor {
         //    非 2xx（如 CF 的 403）也保留响应体，交给下面的 Cloudflare 补救链路判定。
         val raw = fetchOkHttpRaw(url, rule.headers.userAgent, referer, tag)
         if (CloudflareDetector.isChallenge(raw.code.takeIf { it > 0 }, raw.body)) {
+            if (PlaybackPrefs.isSkipNeedsVerify()) {
+                markVerificationSkipped(rule.id)
+                "$tag fetchSearchHtml: 命中 Cloudflare 且已开启跳过验证，直接放弃".log(LOG_TAG, "fetchSearchHtml")
+                return null to BlockReason.WAF
+            }
             val recovered = recoverFromCloudflare(url, rule.headers.userAgent, referer, tag)
             val cfReason = recovered?.let { detectBlockReason(it) }
             if (recovered != null && cfReason == null) {
@@ -1537,6 +1725,7 @@ object RuleExecutor {
         referer: String,
         tag: String,
     ): String? {
+        if (PlaybackPrefs.isSkipNeedsVerify()) return null
         val host = runCatching { URI(url).host }.getOrNull() ?: ""
         if (SourceCookieManager.hasClearance(host)) {
             // 已有 clearance：说明盾过了但本次请求仍失败，不必再弹一次 WebView
@@ -1573,7 +1762,7 @@ object RuleExecutor {
         referer: String,
         waitMs: Long,
         tag: String,
-        timeoutMs: Long = 30_000L,
+        timeoutMs: Long = 12_000L,
     ): String? {
         val t0 = System.currentTimeMillis()
         "$tag fetchWebView: 进入（等待 ${waitMs}ms / 超时 ${timeoutMs}ms）".log(LOG_TAG, "fetchWebView")

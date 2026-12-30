@@ -36,3 +36,22 @@ fun List<AnimeBean>.dedupeSearch(): List<AnimeBean> {
     }
     return out
 }
+
+/** 跨源去重用的标题归一化：忽略大小写、空白与常见标点，保留季/篇等实质文字以免误并不同作品。 */
+private val TITLE_COMPARE_PUNCT = Regex("[\\s:：.。·・\\-_—~～!！?？,，、()（）\\[\\]【】/]")
+fun normalizeAnimeTitle(title: String): String = title.lowercase().replace(TITLE_COMPARE_PUNCT, "")
+
+/**
+ * 扩充去重：以接收者（播放资源结果）为主，secondary 仅补充归一化标题未出现过的条目。
+ * 用于「弹弹play 只能扩充」的搜索 / 分类浏览，保证扩充结果不与播放资源结果重复。
+ */
+fun List<AnimeBean>.appendDistinct(secondary: List<AnimeBean> = emptyList()): List<AnimeBean> {
+    val base = this.dedupeSearch()
+    val seen = base.mapNotNull { it.title.takeIf(String::isNotBlank)?.let(::normalizeAnimeTitle) }.toMutableSet()
+    val out = base.toMutableList()
+    for (b in secondary) {
+        val key = normalizeAnimeTitle(b.title)
+        if (key.isNotBlank() && seen.add(key)) out.add(b)
+    }
+    return out
+}

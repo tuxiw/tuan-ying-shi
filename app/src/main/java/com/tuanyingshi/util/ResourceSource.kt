@@ -33,8 +33,8 @@ data class ResourceSource(
      */
     val iconUrl: String = "",
     /**
-     * 是否为「弹弹play（API 源）」聚合源：选中后，搜索 / 选集 / 播放统一走全部 CSS 规则源，
-     * 浏览与元数据仍走次元城 API。该源为内置虚拟源（[isBuiltIn] = true），不落库。
+     * 历史遗留字段：旧版本「弹弹play（API 源）」聚合虚拟源标记。
+     * 弹弹play 已从播放资源列表移除，仅保留字段以兼容旧存档解码；新数据恒为 false。
      */
     val aggregateCss: Boolean = false,
     /**

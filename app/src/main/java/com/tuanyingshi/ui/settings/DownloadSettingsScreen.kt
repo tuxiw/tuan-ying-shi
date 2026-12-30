@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -101,6 +102,7 @@ fun DownloadSettingsScreen(
             }
             setDownloadLocationUri(context, it.toString())
             locationName = downloadLocationDisplayName(context)
+            downloadViewModel.refreshLocalScan()
             // 选了自定义（共享存储）目录后，申请文件访问权限，否则后续写入/播放会失败
             if (shouldRequestStorageAccess(context)) storageRequester.request()
 
@@ -199,6 +201,33 @@ fun DownloadSettingsScreen(
                 icon = Icons.Filled.FolderOpen,
                 title = "打开下载目录",
                 onClick = { openDownloadDir(context) },
+            )
+            DividerItem()
+
+            // 手动扫描：把下载位置（含子目录）中未记录的番剧视频导入「我的下载」，不改动原文件
+            SettingItem(
+                icon = Icons.Filled.Search,
+                title = "扫描本地视频",
+                trailing = {
+                    Text(
+                        text = "导入未记录的番剧",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                    )
+                },
+                onClick = {
+                    downloadViewModel.importLocalVideos { result ->
+                        val msg = when {
+                            result.needsPermission -> "请先授予「所有文件访问」权限再扫描"
+                            result.importedCount > 0 ->
+                                "已扫描导入 ${result.groupCount} 部番剧、共 ${result.importedCount} 集（原文件保持不变）"
+                            else -> "未发现可导入的番剧视频"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        if (result.needsPermission) storageRequester.request()
+                    }
+                },
             )
             DividerItem()
 
